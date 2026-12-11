@@ -36,8 +36,20 @@ python <skill>/scripts/gh2quark.py doctor
 python <skill>/scripts/gh2quark.py plan <owner/repo> [--asset-glob "*windows*"]
 ```
 
-必须看两件事：**条目数**与**合计体积**。一个仓库几十个资产、合计上 GB 很常见（如 go-music-dl 单个 Release 有 49 个资产），
-先和用户确认要哪些平台，再用 `--asset-glob` / `--exclude-glob` / `--max-assets` 收窄。**不要默认全量拉。**
+必须看两件事：**条目数**与**合计体积**。一个仓库几十个资产、合计上 GB 很常见（如 go-music-dl 单个 Release 有 49 个资产）。
+
+默认已经帮你筛过一遍（`--common`，无需手动加）：
+
+- 砍掉冷门架构：32 位 x86、ARMv6/v7、Windows ARM64
+- 砍掉冷门格式：`.rpm`、`.pkg`、iOS `.ipa`、安卓 x86 模拟器包
+- 同一「变体 × 平台 × 架构」只留一种最省事的格式（macOS 留 dmg、Linux 留 AppImage/deb、Windows 留 zip）
+- 主文件被砍时，它的 `.sha256` 校验文件一起砍，不留孤儿
+
+49 个 → 17 个是常态。**目录里文件数最好控制在 20 个以内**，超过就说明该用 `--asset-glob` 再收窄。
+要全量才加 `--all-assets`；一旦你自己给了 `--asset-glob`，自动筛选会关掉（你说了算）。
+
+> 每个归档目录都会放一份**原仓库 README 原文**（`README.md`，37 KB 那种），下载的人不用回 GitHub 才知道怎么装。
+> 不要它用 `--no-readme`。
 
 > 没有 Release 的仓库会退化为源码 zip。这种包走 codeload 动态打包，**没有 Content-Length、也不支持 Range 断点续传**，
 > `plan` 里的体积是用 Git tree 统计出来的量级（略小于 zip 实际大小）。看到"1.5 GB"就别闷头下——先问用户。
@@ -52,9 +64,11 @@ python <skill>/scripts/gh2quark.py run <owner/repo> [参数]
 
 | 场景 | 命令 |
 |---|---|
+| 默认（常见产物 + README） | `run owner/repo` |
 | 只要 Windows 包 | `run owner/repo --asset-glob "*windows*"` |
 | 指定历史版本 | `run owner/repo --release tag:v1.1.8` |
-| 全部版本都存 | `run owner/repo --release all --asset-glob "*linux*"` |
+| 全部版本都存 | `run owner/repo --release all` |
+| 要全量、不过滤 | `run owner/repo --all-assets` |
 | 连源码一起存 | `run owner/repo --include-source` |
 | 7 天有效 + 提取码 | `run owner/repo --days 7 --passcode` |
 | 换网络后续跑 | `push owner/repo`（复用已下载文件） |
@@ -83,6 +97,8 @@ python <skill>/scripts/gh2quark.py run <owner/repo> [参数]
 |---|---|
 | `--release latest\|all\|tag:X` | 默认 `latest`（含 pre-release 的仓库会退到列表第一条） |
 | `--asset-glob` / `--exclude-glob` | 按文件名 glob 过滤，可多次 |
+| `--common` / `--all-assets` | 只留常见产物（默认开）/ 全量归档 |
+| `--no-readme` | 不把仓库 README 原文放进归档目录 |
 | `--max-assets N` | 每个 Release 最多取 N 个 |
 | `--include-source` | 额外归档源码 zip |
 | `--max-links N` / `--no-links` | README 直链最多补几个（默认 5） |
@@ -109,11 +125,18 @@ python <skill>/scripts/gh2quark.py run <owner/repo> [参数]
 
 ```
 /GitHub/guohuiyuan/go-music-dl/v1.1.9/
+├── README.md                          ← 原仓库 README 原文，怎么装看这里
 ├── go-music-dl_checksums.txt
-├── go-music-dl_windows_amd64.zip
-├── music-dl-desktop-rust-windows-amd64.zip
+├── go-music-dl_windows_amd64.zip      ← CLI 版
+├── go-music-dl_darwin_arm64.dmg
+├── go-music-dl_linux_amd64.deb
+├── music-dl-desktop-go_windows_amd64.zip     ← 桌面版（Go）
+├── music-dl-desktop-rust-windows-amd64.zip   ← 桌面版（Rust）
+├── music-dl_arm64-v8a.apk                    ← 安卓
 └── _归档说明.md          ← 原仓库 / 许可证 / 文件清单 / README 链接索引
 ```
+
+两个 md 分工：`README.md` 是**原仓库原文**（作者写的安装说明），`_归档说明.md` 是**归档元信息**（谁在什么时候从哪个仓库哪个版本抓的、每个文件多大、哪些链接只记录没归档）。
 
 本地缓存（可断点续跑）：
 

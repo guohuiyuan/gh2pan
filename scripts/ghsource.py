@@ -9,8 +9,10 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
+import pathlib
 import re
 import time
 import urllib.error
@@ -110,12 +112,48 @@ def _open(url: str, token: str | None, accept: str | None = None, timeout: int =
     return urllib.request.urlopen(req, timeout=timeout)
 
 
+_API_CACHE_TTL = 600          # 秒；仓库元数据十分钟内基本不变
+_API_CACHE_DIR = pathlib.Path.home() / ".gh2quark" / "apicache"
+
+
+def _cache_path(url: str) -> pathlib.Path:
+    h = hashlib.sha256(url.encode("utf-8")).hexdigest()[:24]
+    return _API_CACHE_DIR / f"{h}.json"
+
+
+def _cache_read(url: str):
+    p = _cache_path(url)
+    try:
+        if not p.is_file() or time.time() - p.stat().st_mtime > _API_CACHE_TTL:
+            return None
+        return json.loads(p.read_text(encoding="utf-8"))["v"]
+    except Exception:
+        return None
+
+
+def _cache_write(url: str, value) -> None:
+    try:
+        _API_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        _cache_path(url).write_text(
+            json.dumps({"url": url, "v": value}, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+
+
 def api_get(path: str, token: str | None = None, params: dict | None = None,
             raw: bool = False, retries: int = 3):
-    """GET api.github.com/{path}。404 直接返回 None，其余错误抛 GitHubError。"""
+    """GET api.github.com/{path}。404 直接返回 None，其余错误抛 GitHubError。
+
+    未认证只有 60 次/小时，而一次 plan 要打 4~5 个接口，所以成功响应落一份
+    十分钟的本地缓存——同一仓库反复 plan 不会再消耗配额。
+    """
     url = API + path
     if params:
         url += "?" + urllib.parse.urlencode(params)
+
+    cached = _cache_read(url)
+    if cached is not None:
+        return cached
 
     last = None
     for attempt in range(retries):
@@ -123,8 +161,11 @@ def api_get(path: str, token: str | None = None, params: dict | None = None,
             with _open(url, token, "application/vnd.github.raw" if raw else None) as r:
                 body = r.read()
             if raw:
-                return body.decode("utf-8", "replace")
-            return json.loads(body.decode("utf-8"))
+                value = body.decode("utf-8", "replace")
+            else:
+                value = json.loads(body.decode("utf-8"))
+            _cache_write(url, value)
+            return value
         except urllib.error.HTTPError as e:
             if e.code == 404:
                 return None
@@ -342,6 +383,154 @@ def _match_any(name: str, patterns: list[str]) -> bool:
     return any(fnmatch.fnmatch(name, p) for p in patterns)
 
 
+# --------------------------------------------------------------------------
+# 常见产物筛选（--common）
+# --------------------------------------------------------------------------
+# 一个 Release 挂 40+ 个资产是常态，但真正有人下的就那么十来个。
+# 冷门架构（32 位 x86、armv6/v7）和冷门格式（rpm、pkg、ipa）先砍掉，
+# 同一「变体 × 平台 × 架构」再只留一种最省事的格式。
+
+_EXTS = (".tar.gz", ".appimage", ".zip", ".dmg", ".pkg", ".deb", ".rpm",
+         ".apk", ".ipa", ".exe", ".msi", ".sha256", ".sig", ".txt", ".asc")
+
+# 小体积校验文件一律保留：它们本来就是给人核对用的
+_KEEP_ALWAYS = (".sha256", ".sha512", ".md5", ".sig", ".asc", "checksums")
+
+_COLD_ARCH = (
+    (re.compile(r"(^|[_\-.])386($|[_\-.])"), "32 位 x86"),
+    (re.compile(r"armv6"), "ARMv6"),
+    (re.compile(r"armv7"), "ARMv7"),
+    (re.compile(r"(^|[_\-.])arm($|[_\-.])"), "32 位 ARM"),
+)
+
+_FORMAT_PRIORITY = {
+    "windows": [".zip", ".exe", ".msi"],
+    "macos": [".dmg", ".pkg", ".tar.gz", ".zip"],
+    "linux": [".appimage", ".deb", ".tar.gz", ".rpm"],
+    "android": [".apk"],
+}
+
+
+def _plat_arch(name: str) -> tuple[str, str]:
+    n = name.lower()
+    if n.endswith(".apk"):
+        plat = "android"
+    elif n.endswith(".ipa") or "-ios-" in n:
+        plat = "ios"
+    elif "windows" in n or n.endswith((".exe", ".msi")):
+        plat = "windows"
+    elif "darwin" in n or "macos" in n or "osx" in n:
+        plat = "macos"
+    elif "linux" in n:
+        plat = "linux"
+    else:
+        plat = "other"
+
+    arch = "any"
+    for kw, val in (("arm64", "arm64"), ("aarch64", "arm64"),
+                    ("amd64", "amd64"), ("x86_64", "amd64"),
+                    ("386", "386"), ("armv7", "armv7"), ("armv6", "armv6"),
+                    ("universal", "universal")):
+        if kw in n:
+            arch = val
+            break
+    return plat, arch
+
+
+def _variant_of(name: str) -> str:
+    n = name.lower()
+    for ext in _EXTS:
+        if n.endswith(ext):
+            n = n[: -len(ext)]
+            break
+    for w in ("windows", "darwin", "macos", "linux", "android", "amd64",
+              "arm64", "aarch64", "x86_64", "386", "armv6", "armv7",
+              "universal", "unsigned"):
+        n = n.replace(w, "")
+    n = re.sub(r"[_\-.]{2,}", "-", n).strip("_-.")
+    return n or "main"
+
+
+def _fmt_rank(name: str, plat: str) -> int:
+    n = name.lower()
+    order = _FORMAT_PRIORITY.get(plat) or []
+    for i, ext in enumerate(order):
+        if n.endswith(ext):
+            return i
+    return len(order) + 1
+
+
+def common_filter(items: list[dict]) -> tuple[list[dict], list[dict]]:
+    """挑出常见产物。返回 (保留, 被丢弃的[{name, reason}])。"""
+    dropped: list[dict] = []
+    kept: list[dict] = []
+
+    # 第一轮：砍冷门架构与冷门格式
+    stage1: list[dict] = []
+    for it in items:
+        name = it["name"]
+        low = name.lower()
+        if it.get("kind") in ("repo-readme",) or any(k in low for k in _KEEP_ALWAYS):
+            stage1.append(it)
+            continue
+        if low.endswith(".ipa") or "-ios-" in low:
+            dropped.append({"name": name, "reason": "iOS 侧载包"})
+            continue
+        if low.endswith(".apk") and "x86" in low:
+            dropped.append({"name": name, "reason": "安卓模拟器专用"})
+            continue
+        # Windows on ARM 桌面版装机量极小，留着只会让清单变长
+        if "windows" in low and "arm64" in low:
+            dropped.append({"name": name, "reason": "Windows ARM64"})
+            continue
+        cold = next((why for pat, why in _COLD_ARCH if pat.search(low)), None)
+        if cold:
+            dropped.append({"name": name, "reason": cold})
+            continue
+        if low.endswith((".rpm", ".pkg")):
+            dropped.append({"name": name, "reason": "冷门安装格式"})
+            continue
+        stage1.append(it)
+
+    # 第二轮：同一「变体 × 平台 × 架构」只留一种格式
+    groups: dict[tuple, list[dict]] = {}
+    for it in stage1:
+        low = it["name"].lower()
+        if it.get("kind") == "repo-readme" or any(k in low for k in _KEEP_ALWAYS):
+            kept.append(it)
+            continue
+        plat, arch = _plat_arch(it["name"])
+        key = (_variant_of(it["name"]), plat, arch)
+        groups.setdefault(key, []).append(it)
+
+    for (variant, plat, arch), group in groups.items():
+        if len(group) == 1:
+            kept.append(group[0])
+            continue
+        group = sorted(group, key=lambda x: _fmt_rank(x["name"], plat))
+        kept.append(group[0])
+        for it in group[1:]:
+            dropped.append({"name": it["name"], "reason": f"同平台已有更优格式（{group[0]['name']}）"})
+
+    # 第三轮：主文件被砍掉的校验文件（.sha256 之类）也一并砍，别留孤儿
+    kept_names = {it["name"].lower() for it in kept}
+    for it in list(kept):
+        low = it["name"].lower()
+        for suf in (".sha256", ".sha512", ".md5", ".sig", ".asc"):
+            if low.endswith(suf):
+                stem = it["name"][: -len(suf)]
+                if stem.lower() not in kept_names:
+                    kept.remove(it)
+                    dropped.append({"name": it["name"], "reason": f"对应主文件未归档（{stem}）"})
+                break
+
+    # 保持原有顺序
+    order = {it["id"]: i for i, it in enumerate(items)}
+    kept.sort(key=lambda x: order.get(x["id"], 999))
+    return kept, dropped
+
+
+
 def _build_items(rel: dict | None, meta: dict, asset_globs: list[str],
                  exclude_globs: list[str], max_assets: int) -> list[dict]:
     items: list[dict] = []
@@ -370,6 +559,30 @@ def _build_items(rel: dict | None, meta: dict, asset_globs: list[str],
     return items
 
 
+def readme_item(meta: dict, ref: str | None = None,
+                token: str | None = None) -> dict | None:
+    """仓库 README 原文，作为归档目录里的说明书一起存。
+
+    用 /readme 接口而不是拼 raw 地址：仓库可能用 README_zh.md、readme.rst，
+    接口会返回真实文件名和大小，省得猜。
+    """
+    params = {"ref": ref} if ref else None
+    data = api_get(f"/repos/{meta['owner']}/{meta['name']}/readme", token, params)
+    if not data or not isinstance(data, dict):
+        return None
+    url = data.get("download_url") or ""
+    if not url:
+        return None
+    return {
+        "id": "readme",
+        "kind": "repo-readme",
+        "name": _safe_name(data.get("name") or "README.md"),
+        "url": url,
+        "size": data.get("size"),
+        "note": "仓库 README 原文",
+    }
+
+
 def source_item(meta: dict, ref: str, kind_label: str) -> dict:
     """源码归档 zip（tag 或分支）。"""
     owner, name = meta["owner"], meta["name"]
@@ -396,7 +609,8 @@ def discover(repo_spec: str, token: str | None = None, release: str = "latest",
              max_assets: int = 0, include_source: bool = False,
              include_links: bool = False, max_links: int = 10,
              extra_links: list[str] | None = None,
-             with_links: bool = True) -> dict:
+             with_links: bool = True, include_readme: bool = True,
+             common: bool = True) -> dict:
     """主入口：返回 {repo, targets:[{tag, release, items, links}], warnings}。"""
     owner, name = parse_repo(repo_spec)
     token = token or os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
@@ -458,6 +672,30 @@ def discover(repo_spec: str, token: str | None = None, release: str = "latest",
         for t in targets:
             t["links"] = rest
 
+    # 每个归档目标都放一份 README 原文：下载的人不用回 GitHub 才知道这是什么、怎么装
+    if include_readme:
+        cache: dict[str, dict | None] = {}
+        got = 0
+        for t in targets:
+            ref = t.get("ref") or ""
+            if ref not in cache:
+                cache[ref] = readme_item(meta, ref or None, token)
+            rd = cache[ref]
+            if rd:
+                t["items"].insert(0, dict(rd))
+                got += 1
+        if not got:
+            warnings.append("仓库没有可归档的 README（接口未返回）。")
+
+    # 常见产物筛选：一个 Release 挂 40+ 个资产是常态，全量拉既慢又没人下
+    filtered: list[dict] = []
+    if common:
+        for t in targets:
+            kept, dropped = common_filter(t["items"])
+            if dropped:
+                filtered += dropped
+                t["items"] = kept
+
     for t in targets:
         _dedupe_names(t["items"])
         # 源码 zip 没有 Content-Length，用树统计补一个量级，避免"以为是 15MB 其实是 1.5GB"
@@ -468,7 +706,8 @@ def discover(repo_spec: str, token: str | None = None, release: str = "latest",
                     it["size"] = est
                     it["note"] = f"{it.get('note') or ''}· 树统计".strip("· ")
 
-    return {"repo": meta, "targets": targets, "warnings": warnings}
+    return {"repo": meta, "targets": targets, "warnings": warnings,
+            "filtered": filtered}
 
 
 def total_size(items: list[dict]) -> int:

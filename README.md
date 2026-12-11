@@ -33,10 +33,10 @@ python scripts/gh2quark.py doctor    # 自检
 
 ```bash
 # 只看会归档什么，不下载不上传
-python scripts/gh2quark.py plan guohuiyuan/go-music-dl --asset-glob "*windows*"
+python scripts/gh2quark.py plan guohuiyuan/go-music-dl
 
-# 全流程：下载 → 上传 → 分享
-python scripts/gh2quark.py run guohuiyuan/go-music-dl --asset-glob "*windows*"
+# 全流程：下载 → 上传 → 分享（默认只归档常见产物 + 仓库 README）
+python scripts/gh2quark.py run guohuiyuan/go-music-dl
 
 # 指定版本、7 天有效、需要提取码
 python scripts/gh2quark.py run owner/repo --release tag:v1.2.3 --days 7 --passcode
@@ -59,7 +59,7 @@ python scripts/gh2quark.py status
 | `run <repo>` | 全流程 |
 | `status` | 本地归档进度与分享链接 |
 
-常用参数：`--release latest\|all\|tag:X`、`--asset-glob`、`--exclude-glob`、`--max-assets`、`--include-source`、`--max-links`、`--no-links`、`--link`、`--remote-root`、`--days`、`--passcode`、`--max-file-mb`、`--on-conflict skip\|replace`、`--dry-run`、`--json`。
+常用参数：`--release latest\|all\|tag:X`、`--common`/`--all-assets`（常见产物，默认开）、`--no-readme`、`--asset-glob`、`--exclude-glob`、`--max-assets`、`--include-source`、`--max-links`、`--no-links`、`--link`、`--remote-root`、`--days`、`--passcode`、`--max-file-mb`、`--on-conflict skip\|replace`、`--dry-run`、`--json`。
 
 完整说明见 [references/workflow.md](references/workflow.md)。
 

@@ -103,5 +103,67 @@ class TestHuman(unittest.TestCase):
         self.assertEqual(human(1536 * 1024), "1.5 MB")
 
 
+class TestCommonFilter(unittest.TestCase):
+    def _names(self, items):
+        return [i["name"] for i in items]
+
+    def test_drops_cold_arch(self):
+        items = [
+            {"id": "1", "name": "tool_linux_386.deb"},
+            {"id": "2", "name": "tool_linux_armv7.tar.gz"},
+            {"id": "3", "name": "tool_windows_arm64.zip"},
+            {"id": "4", "name": "tool_linux_amd64.deb"},
+        ]
+        kept, dropped = ghsource.common_filter(items)
+        self.assertEqual(self._names(kept), ["tool_linux_amd64.deb"])
+        self.assertEqual(len(dropped), 3)
+
+    def test_one_format_per_platform(self):
+        items = [
+            {"id": "1", "name": "tool_darwin_arm64.pkg"},
+            {"id": "2", "name": "tool_darwin_arm64.dmg"},
+            {"id": "3", "name": "tool_darwin_arm64.tar.gz"},
+        ]
+        kept, _ = ghsource.common_filter(items)
+        self.assertEqual(self._names(kept), ["tool_darwin_arm64.dmg"])
+
+    def test_linux_prefers_appimage(self):
+        items = [
+            {"id": "1", "name": "app-linux-amd64.deb"},
+            {"id": "2", "name": "app-linux-amd64.AppImage"},
+            {"id": "3", "name": "app-linux-amd64.tar.gz"},
+        ]
+        kept, _ = ghsource.common_filter(items)
+        self.assertEqual(self._names(kept), ["app-linux-amd64.AppImage"])
+
+    def test_orphan_checksum_dropped(self):
+        items = [
+            {"id": "1", "name": "tool-ios-unsigned.ipa"},
+            {"id": "2", "name": "tool-ios-unsigned.ipa.sha256"},
+            {"id": "3", "name": "tool_windows_amd64.zip"},
+            {"id": "4", "name": "tool_windows_amd64.zip.sha256"},
+        ]
+        kept, _ = ghsource.common_filter(items)
+        self.assertEqual(self._names(kept), ["tool_windows_amd64.zip",
+                                             "tool_windows_amd64.zip.sha256"])
+
+    def test_readme_always_kept(self):
+        items = [
+            {"id": "readme", "kind": "repo-readme", "name": "README.md"},
+            {"id": "1", "name": "tool_linux_386.deb"},
+        ]
+        kept, _ = ghsource.common_filter(items)
+        self.assertEqual(self._names(kept), ["README.md"])
+
+    def test_android_variants_kept(self):
+        items = [
+            {"id": "1", "name": "app.apk"},
+            {"id": "2", "name": "app_arm64-v8a.apk"},
+            {"id": "3", "name": "app_x86_64.apk"},
+        ]
+        kept, _ = ghsource.common_filter(items)
+        self.assertEqual(self._names(kept), ["app.apk", "app_arm64-v8a.apk"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -83,7 +83,7 @@ def save_state(path: Path, state: dict) -> None:
     path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def print_plan(target: dict, repo: dict, rdir: str) -> None:
+def print_plan(target: dict, repo: dict, rdir: str, filtered: list[dict] | None = None) -> None:
     rel = target.get("release")
     head = f"{repo['full_name']} @ {target['tag']}"
     print(f"\n{head}")
@@ -97,6 +97,12 @@ def print_plan(target: dict, repo: dict, rdir: str) -> None:
     for i, it in enumerate(target["items"], 1):
         size = human(it["size"]) if it.get("size") else "  ?  "
         print(f"  {i:>3}. {size:>10}  {it['kind']:<14} {it['name']}")
+    if filtered:
+        print(f"\n  已滤掉 {len(filtered)} 个不常见产物（--all-assets 可全量）：")
+        for d in filtered[:10]:
+            print(f"       · {d['name']}  — {d['reason']}")
+        if len(filtered) > 10:
+            print(f"       · …另有 {len(filtered) - 10} 个")
     if target.get("links"):
         print(f"\n  仅记录、不归档的链接（{len(target['links'])} 个）：")
         for l in target["links"][:20]:
@@ -108,7 +114,8 @@ def print_plan(target: dict, repo: dict, rdir: str) -> None:
 # 归档说明 / 报告
 # --------------------------------------------------------------------------
 
-def build_readme(repo: dict, target: dict, rdir: str, items: list[dict]) -> str:
+def build_readme(repo: dict, target: dict, rdir: str, items: list[dict],
+                 filtered: list[dict] | None = None) -> str:
     rel = target.get("release") or {}
     lines = [
         f"# {repo['full_name']} @ {target['tag']}",
@@ -132,6 +139,12 @@ def build_readme(repo: dict, target: dict, rdir: str, items: list[dict]) -> str:
     lines += ["", "## 文件清单", "", "| # | 文件 | 大小 |", "| --- | --- | --- |"]
     for i, it in enumerate(items, 1):
         lines.append(f"| {i} | {it['name']} | {human(it['size']) if it.get('size') else '未知'} |")
+
+    if filtered:
+        lines += ["", "## 未归档的产物", "",
+                  "下列产物因冷门架构/格式被跳过，需要的话回原仓库下载：", ""]
+        for d in filtered:
+            lines.append(f"- `{d['name']}` — {d['reason']}")
 
     links = target.get("links") or []
     if links:
@@ -367,7 +380,8 @@ def process_target(args, repo: dict, target: dict, kk: Kuake | None,
             # 归档说明
             try:
                 note = work / "_归档说明.md"
-                note.write_text(build_readme(repo, target, rdir, target["items"]), encoding="utf-8")
+                note.write_text(build_readme(repo, target, rdir, target["items"],
+                                            filtered), encoding="utf-8")
                 kk.upload(note, f"{rdir}/_归档说明.md", parallel=parallel)
             except Exception as e:
                 eprint(f"    归档说明上传失败（不影响主流程）：{e}")
@@ -437,6 +451,11 @@ def add_source_args(p: argparse.ArgumentParser) -> None:
                    help="只取匹配的 Release 资产，可多次；如 --asset-glob '*windows*'")
     p.add_argument("--exclude-glob", action="append", default=[], help="排除匹配的资产，可多次")
     p.add_argument("--max-assets", type=int, default=0, help="每个 Release 最多取几个资产（0=不限）")
+    p.add_argument("--common", dest="common", action="store_true", default=None,
+                   help="只留常见产物（默认开）：砍 32 位/armv6/v7/rpm/pkg/ipa，同平台同架构只留一种格式")
+    p.add_argument("--all-assets", dest="common", action="store_false",
+                   help="不过滤，Release 资产全量归档")
+    p.add_argument("--no-readme", action="store_true", help="不把仓库 README 原文放进归档目录")
     p.add_argument("--include-source", action="store_true", help="额外归档源码 zip")
     p.add_argument("--max-links", type=int, default=5, help="README 直链最多补几个（默认 5）")
     p.add_argument("--no-links", action="store_true", help="不解析 README 链接")
@@ -534,14 +553,31 @@ def _dotenv_cookie() -> str:
     return ""
 
 
-def cmd_plan(args) -> int:
-    disc = ghsource.discover(
-        args.repo, token=args.token, release=args.release,
-        asset_globs=args.asset_glob, exclude_globs=args.exclude_glob,
-        max_assets=args.max_assets, include_source=args.include_source,
-        include_links=not args.no_links, max_links=args.max_links,
-        extra_links=args.link,
+def source_kwargs(args) -> dict:
+    """CLI 参数 → ghsource.discover 的关键字参数。
+
+    --common 默认开；但用户一旦自己给了 --asset-glob，就说明他知道要什么，不再替他筛。
+    """
+    common = getattr(args, "common", None)
+    if common is None:
+        common = not bool(getattr(args, "asset_glob", None))
+    return dict(
+        token=getattr(args, "token", None),
+        release=getattr(args, "release", "latest"),
+        asset_globs=getattr(args, "asset_glob", None) or [],
+        exclude_globs=getattr(args, "exclude_glob", None) or [],
+        max_assets=getattr(args, "max_assets", 0),
+        include_source=getattr(args, "include_source", False),
+        include_links=not getattr(args, "no_links", False),
+        max_links=getattr(args, "max_links", 5),
+        extra_links=getattr(args, "link", None) or [],
+        include_readme=not getattr(args, "no_readme", False),
+        common=common,
     )
+
+
+def cmd_plan(args) -> int:
+    disc = ghsource.discover(args.repo, **source_kwargs(args))
     repo = disc["repo"]
     if args.json:
         out = {"repo": repo, "warnings": disc["warnings"], "targets": []}
@@ -561,24 +597,20 @@ def cmd_plan(args) -> int:
     for w in disc["warnings"]:
         print(f"! {w}")
     for t in disc["targets"]:
-        print_plan(t, repo, remote_dir(args.remote_root, repo, t["tag"]))
+        print_plan(t, repo, remote_dir(args.remote_root, repo, t["tag"]),
+                   disc.get("filtered"))
     print()
     return 0
 
 
 def _prepare(args):
-    disc = ghsource.discover(
-        args.repo, token=args.token, release=args.release,
-        asset_globs=args.asset_glob, exclude_globs=args.exclude_glob,
-        max_assets=args.max_assets, include_source=args.include_source,
-        include_links=not args.no_links, max_links=args.max_links,
-        extra_links=args.link,
-    )
-    return disc["repo"], disc["targets"], disc["warnings"]
+    disc = ghsource.discover(args.repo, **source_kwargs(args))
+    return (disc["repo"], disc["targets"], disc["warnings"],
+            disc.get("filtered") or [])
 
 
 def _run_common(args, do_download: bool, do_upload: bool, do_share: bool) -> int:
-    repo, targets, warnings = _prepare(args)
+    repo, targets, warnings, filtered = _prepare(args)
     for w in warnings:
         eprint(f"! {w}")
 
@@ -590,7 +622,8 @@ def _run_common(args, do_download: bool, do_upload: bool, do_share: bool) -> int
         else:
             print(f"{repo['full_name']}（dry-run，不下载不上传）")
             for t in targets:
-                print_plan(t, repo, remote_dir(args.remote_root, repo, t["tag"]))
+                print_plan(t, repo, remote_dir(args.remote_root, repo, t["tag"]),
+                           filtered)
         return 0
 
     kk = None

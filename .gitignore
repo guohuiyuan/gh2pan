@@ -6,6 +6,12 @@
 tools/kuake
 tools/kuake.exe
 tools/*.exe
+tools/*.zip
+
+# AList 运行时数据（data.db 里存着网盘 Cookie，绝不能提交）
+tools/data/
+tools/log/
+.alist_token
 
 # 运行产物
 __pycache__/

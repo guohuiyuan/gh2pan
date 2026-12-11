@@ -11,7 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import ghsource  # noqa: E402
-import gh2quark  # noqa: E402
+import gh2pan  # noqa: E402
 
 
 class TestParseRepo(unittest.TestCase):
@@ -59,19 +59,19 @@ class TestClassifyLink(unittest.TestCase):
 
 class TestPaths(unittest.TestCase):
     def test_safe_seg(self):
-        self.assertEqual(gh2quark.safe_seg("v1.1.9"), "v1.1.9")
-        self.assertEqual(gh2quark.safe_seg("release/1.0"), "release_1.0")
-        self.assertEqual(gh2quark.safe_seg(""), "unknown")
+        self.assertEqual(gh2pan.safe_seg("v1.1.9"), "v1.1.9")
+        self.assertEqual(gh2pan.safe_seg("release/1.0"), "release_1.0")
+        self.assertEqual(gh2pan.safe_seg(""), "unknown")
 
     def test_remote_dir(self):
         meta = {"owner": "guohuiyuan", "name": "go-music-dl"}
-        self.assertEqual(gh2quark.remote_dir("/GitHub", meta, "v1.1.9"),
+        self.assertEqual(gh2pan.remote_dir("/GitHub", meta, "v1.1.9"),
                          "/GitHub/guohuiyuan/go-music-dl/v1.1.9")
-        self.assertEqual(gh2quark.remote_dir("GitHub/", meta, "v1"),
+        self.assertEqual(gh2pan.remote_dir("GitHub/", meta, "v1"),
                          "/GitHub/guohuiyuan/go-music-dl/v1")
 
     def test_slug(self):
-        self.assertEqual(gh2quark.slug({"owner": "a", "name": "b"}), "a__b")
+        self.assertEqual(gh2pan.slug({"owner": "a", "name": "b"}), "a__b")
 
 
 class TestSourceItem(unittest.TestCase):

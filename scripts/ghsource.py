@@ -20,7 +20,7 @@ import urllib.parse
 import urllib.request
 
 API = "https://api.github.com"
-UA = "gh2quark/1.0"
+UA = "gh2pan/1.0"
 
 # 能直接下载成文件的扩展名（按 URL path 判断，长的放前面）
 FILE_EXTS = (
@@ -113,7 +113,7 @@ def _open(url: str, token: str | None, accept: str | None = None, timeout: int =
 
 
 _API_CACHE_TTL = 600          # 秒；仓库元数据十分钟内基本不变
-_API_CACHE_DIR = pathlib.Path.home() / ".gh2quark" / "apicache"
+_API_CACHE_DIR = pathlib.Path.home() / ".gh2pan" / "apicache"
 
 
 def _cache_path(url: str) -> pathlib.Path:

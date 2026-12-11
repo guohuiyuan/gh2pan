@@ -46,7 +46,7 @@ python -c "import sys;sys.path.insert(0,'scripts');from kuakecli import Kuake;pr
 ## 自检
 
 ```bash
-python scripts/gh2quark.py doctor
+python scripts/gh2pan.py doctor
 ```
 
 看到 `[✓] 夸克登录态: <昵称> · 容量 ...` 才算通。

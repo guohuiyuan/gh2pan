@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-HOME = Path(os.environ.get("GH2QUARK_HOME") or (Path.home() / ".gh2quark"))
+HOME = Path(os.environ.get("GH2PAN_HOME") or (Path.home() / ".gh2pan"))
 BIN_NAMES = ("kuake.exe", "kuake")
 
 
@@ -25,7 +25,7 @@ class KuakeError(RuntimeError):
 
 
 def find_binary(explicit: str | None = None) -> Path:
-    """按 显式参数 → KUAKE_BIN → 项目 tools/ → ~/.gh2quark/bin → PATH 查找。"""
+    """按 显式参数 → KUAKE_BIN → 项目 tools/ → ~/.gh2pan/bin → PATH 查找。"""
     cands: list[Path] = []
     if explicit:
         cands.append(Path(explicit).expanduser())

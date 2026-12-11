@@ -3,7 +3,7 @@
 永远从自检开始：
 
 ```bash
-python scripts/gh2quark.py doctor
+python scripts/gh2pan.py doctor
 ```
 
 ---
@@ -14,7 +14,7 @@ python scripts/gh2quark.py doctor
 KuakeError: 找不到 kuake 可执行文件。
 ```
 
-按顺序找：`--kuake` 参数 → `KUAKE_BIN` → `<项目>/tools/kuake[.exe]` → `~/.gh2quark/bin/kuake[.exe]` → `PATH`。
+按顺序找：`--kuake` 参数 → `KUAKE_BIN` → `<项目>/tools/kuake[.exe]` → `~/.gh2pan/bin/kuake[.exe]` → `PATH`。
 
 ```bash
 python scripts/install.py                 # 自动下当前平台的二进制
@@ -77,7 +77,7 @@ export NO_PROXY="127.0.0.1,localhost,api.github.com"
 重跑同一条命令：
 
 ```bash
-python scripts/gh2quark.py push owner/repo
+python scripts/gh2pan.py push owner/repo
 ```
 
 已 `uploaded` 的条目会通过远端 `list` 比对大小直接跳过，只补没传完的。
@@ -117,7 +117,7 @@ README 里的徽章、localhost 示例、star-history 图已被过滤。若还�
 ## 11. 想知道上次跑到哪了
 
 ```bash
-python scripts/gh2quark.py status
+python scripts/gh2pan.py status
 ```
 
-或看 `~/.gh2quark/cache/{owner}__{repo}/{tag}/state.json` 里每个条目的 `status` 与 `error`。
+或看 `~/.gh2pan/cache/{owner}__{repo}/{tag}/state.json` 里每个条目的 `status` 与 `error`。

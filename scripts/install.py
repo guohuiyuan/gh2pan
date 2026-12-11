@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""install —— 下载当前平台可用的 kuake 二进制到 ~/.gh2quark/bin。
+"""install —— 下载当前平台可用的 kuake 二进制到 ~/.gh2pan/bin。
 
-可选 --skill：把本 skill 复制进 Agent 的 skills 目录（默认 ~/.workbuddy/skills/gh2quark）。
+可选 --skill：把本 skill 复制进 Agent 的 skills 目录（默认 ~/.workbuddy/skills/gh2pan）。
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ sys.path.insert(0, str(HERE))
 
 from downloader import download, human  # noqa: E402
 
-HOME = Path(os.environ.get("GH2QUARK_HOME") or (Path.home() / ".gh2quark"))
+HOME = Path(os.environ.get("GH2PAN_HOME") or (Path.home() / ".gh2pan"))
 REPO = "zhangjingwei/kuake_cli"
 
 
@@ -37,7 +37,7 @@ def plat() -> tuple[str, str]:
 
 def latest_release() -> dict:
     url = f"https://api.github.com/repos/{REPO}/releases/latest"
-    req = urllib.request.Request(url, headers={"User-Agent": "gh2quark/1.0",
+    req = urllib.request.Request(url, headers={"User-Agent": "gh2pan/1.0",
                                                "Accept": "application/vnd.github+json"})
     with urllib.request.urlopen(req, timeout=40) as r:
         return json.loads(r.read().decode("utf-8"))
@@ -74,7 +74,7 @@ def main() -> int:
         rel = latest_release()
         if args.version and rel.get("tag_name") != args.version:
             url = f"https://api.github.com/repos/{REPO}/releases/tags/{args.version}"
-            req = urllib.request.Request(url, headers={"User-Agent": "gh2quark/1.0"})
+            req = urllib.request.Request(url, headers={"User-Agent": "gh2pan/1.0"})
             with urllib.request.urlopen(req, timeout=40) as r:
                 rel = json.loads(r.read().decode("utf-8"))
 
@@ -101,7 +101,7 @@ def main() -> int:
     if args.skill:
         skill_root = Path(args.skill_dir).expanduser() if args.skill_dir else (
             Path.home() / ".workbuddy" / "skills")
-        dst = skill_root / "gh2quark"
+        dst = skill_root / "gh2pan"
         if dst.exists():
             shutil.rmtree(dst)
         dst.mkdir(parents=True, exist_ok=True)
@@ -115,7 +115,7 @@ def main() -> int:
         print(f"skill 已安装到 {dst}")
 
     print(f"\n下一步：在项目根目录放 .env（复制 .env.example 并填 KUAKE_COOKIE），"
-          f"然后运行 `python scripts/gh2quark.py doctor`")
+          f"然后运行 `python scripts/gh2pan.py doctor`")
     return 0
 
 

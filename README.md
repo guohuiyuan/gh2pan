@@ -1,4 +1,4 @@
-# gh2quark
+# gh2pan
 
 **把一个 GitHub 仓库的产物存进你的夸克网盘，并给出分享链接。**
 
@@ -20,32 +20,32 @@ GitHub repo ──▶ 发现(Release/源码/直链) ──▶ 下载(续传) ─
 ## 安装
 
 ```bash
-git clone https://github.com/guohuiyuan/gh2quark.git
-cd gh2quark
-python scripts/install.py            # 下载当前平台的 kuake 到 ~/.gh2quark/bin
+git clone https://github.com/guohuiyuan/gh2pan.git
+cd gh2pan
+python scripts/install.py            # 下载当前平台的 kuake 到 ~/.gh2pan/bin
 cp .env.example .env                 # 填入 KUAKE_COOKIE（见 references/auth.md）
-python scripts/gh2quark.py doctor    # 自检
+python scripts/gh2pan.py doctor    # 自检
 ```
 
-要求：Python 3.8+，一个夸克网盘账号。`install.py --skill` 还会把 skill 复制进 `~/.workbuddy/skills/gh2quark`。
+要求：Python 3.8+，一个夸克网盘账号。`install.py --skill` 还会把 skill 复制进 `~/.workbuddy/skills/gh2pan`。
 
 ## 快速开始
 
 ```bash
 # 只看会归档什么，不下载不上传
-python scripts/gh2quark.py plan guohuiyuan/go-music-dl
+python scripts/gh2pan.py plan guohuiyuan/go-music-dl
 
 # 全流程：下载 → 上传 → 分享（默认只归档常见产物 + 仓库 README）
-python scripts/gh2quark.py run guohuiyuan/go-music-dl
+python scripts/gh2pan.py run guohuiyuan/go-music-dl
 
 # 指定版本、7 天有效、需要提取码
-python scripts/gh2quark.py run owner/repo --release tag:v1.2.3 --days 7 --passcode
+python scripts/gh2pan.py run owner/repo --release tag:v1.2.3 --days 7 --passcode
 
 # 只上传已下载的文件（换网络后续跑）
-python scripts/gh2quark.py push owner/repo
+python scripts/gh2pan.py push owner/repo
 
 # 看历史归档与已生成的链接
-python scripts/gh2quark.py status
+python scripts/gh2pan.py status
 ```
 
 ## 命令
@@ -66,7 +66,7 @@ python scripts/gh2quark.py status
 ## 产物
 
 - 网盘：`/GitHub/{owner}/{repo}/{tag}/` 下是资产 + 一份 `_归档说明.md`（含原仓库、许可证、文件清单、README 链接索引）。
-- 本地：`~/.gh2quark/cache/{owner}__{repo}/{tag}/` 下有 `report.json`、`report.md`、`state.json`（可断点续跑）。
+- 本地：`~/.gh2pan/cache/{owner}__{repo}/{tag}/` 下有 `report.json`、`report.md`、`state.json`（可断点续跑）。
 
 ## 设计取舍
 

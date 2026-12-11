@@ -75,7 +75,7 @@ README 里的相对路径图片不会跟着下来（只归档 md 本体），正
 
 ## 幂等与续跑
 
-状态文件：`~/.gh2quark/cache/{owner}__{repo}/{tag}/state.json`，按条目 `id` 记录 `status`：
+状态文件：`~/.gh2pan/cache/{owner}__{repo}/{tag}/state.json`，按条目 `id` 记录 `status`：
 
 ```
 downloaded → uploaded

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""gh2quark —— 把一个 GitHub 仓库的产物（Release 资产 / 源码归档 / README 直链）
+"""gh2pan —— 把一个 GitHub 仓库的产物（Release 资产 / 源码归档 / README 直链）
 下载后存进夸克网盘，并生成分享链接。
 
-用法见 `python scripts/gh2quark.py --help` 或 SKILL.md。
+用法见 `python scripts/gh2pan.py --help` 或 SKILL.md。
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ from downloader import download, human  # noqa: E402
 from kuakecli import Kuake, KuakeError  # noqa: E402
 
 VERSION = "1.0.0"
-HOME = Path(os.environ.get("GH2QUARK_HOME") or (Path.home() / ".gh2quark"))
+HOME = Path(os.environ.get("GH2PAN_HOME") or (Path.home() / ".gh2pan"))
 PROJECT_ROOT = HERE.parent
 
 for _s in (sys.stdout, sys.stderr):
@@ -120,7 +120,7 @@ def build_readme(repo: dict, target: dict, rdir: str, items: list[dict],
     lines = [
         f"# {repo['full_name']} @ {target['tag']}",
         "",
-        f"> 本目录由 [gh2quark](https://github.com/guohuiyuan/gh2quark) 自动归档，"
+        f"> 本目录由 [gh2pan](https://github.com/guohuiyuan/gh2pan) 自动归档，"
         f"生成于 {time.strftime('%Y-%m-%d %H:%M')}。",
         "",
         "| 项 | 值 |",
@@ -172,7 +172,7 @@ def build_report(repo: dict, target: dict, rdir: str, state: dict,
         })
     ok = [i for i in items if i["status"] in ("uploaded", "skipped")]
     return {
-        "tool": f"gh2quark/{VERSION}",
+        "tool": f"gh2pan/{VERSION}",
         "generated_at": now_iso(),
         "repo": {
             "full_name": repo["full_name"],
@@ -243,8 +243,73 @@ def report_markdown(rep: dict) -> str:
 # 流水线
 # --------------------------------------------------------------------------
 
+
+class AlistUploader:
+    """把 AList 包成与 Kuake 相同的上传接口，process_target 无感替换。
+
+    AList 只负责「传」：它把字节流转给挂载的网盘驱动（夸克/百度/…）。
+    分享仍是各网盘原生的事，所以 sharer 单独传。
+    """
+
+    def __init__(self, client, mount: str):
+        self.client = client
+        self.mount = "/" + mount.strip("/") if mount.strip("/") else ""
+
+    def _p(self, path: str) -> str:
+        return self.mount + (path if path.startswith("/") else "/" + path)
+
+    def ensure_dir(self, path: str) -> None:
+        self.client.ensure_dir(self._p(path))
+
+    def list_dir(self, path: str) -> dict:
+        raw = self.client.list_dir(self._p(path))
+        return {n: (v.get("size") or 0) for n, v in raw.items() if not v.get("is_dir")}
+
+    def upload(self, local, remote_path: str, parallel: int = 0) -> None:
+        self.client.upload(local, self._p(remote_path))
+
+    def share(self, *a, **kw):
+        raise KuakeError("AList 不提供网盘原生分享链接")
+
+
+_ACCEL_CACHE: dict[str, object] = {}
+
+
+def _accel(args):
+    """按 --accelerator 取加速器实例（进程内复用）。"""
+    import accelerator
+    name = (getattr(args, "accelerator", None) or "doget").lower()
+    if name not in _ACCEL_CACHE:
+        try:
+            _ACCEL_CACHE[name] = accelerator.get(name)
+        except Exception as e:
+            eprint(f"! 加速器 {name} 初始化失败（{e}），走直连")
+            _ACCEL_CACHE[name] = accelerator.get("none")
+    return _ACCEL_CACHE[name]
+
+
+def build_uploader(args):
+    """按 --backend 造上传器。AList 连不上时退回 kuake，并明确告警。"""
+    backend = (getattr(args, "backend", None) or "alist").lower()
+    if backend == "alist":
+        try:
+            from alist import Alist
+            al = Alist(base_url=getattr(args, "alist_url", None),
+                       username=getattr(args, "alist_user", None),
+                       password=getattr(args, "alist_password", None))
+            if not al.ping():
+                raise RuntimeError(f"AList 无响应（{al.base}）")
+            al.login()
+            return AlistUploader(al, getattr(args, "alist_mount", None) or "/quark"), "alist"
+        except Exception as e:
+            eprint(f"! AList 不可用（{e}），退回 kuake 直传")
+    return Kuake(args.kuake, cookie=args.cookie), "kuake"
+
+
 def process_target(args, repo: dict, target: dict, kk: Kuake | None,
-                   do_download: bool, do_upload: bool, do_share: bool) -> dict:
+                   do_download: bool, do_upload: bool, do_share: bool,
+                   filtered: list[dict] | None = None,
+                   up=None) -> dict:
     tag = target["tag"]
     work = cache_root(args) / slug(repo) / safe_seg(tag)
     files_dir = work / "files"
@@ -289,7 +354,9 @@ def process_target(args, repo: dict, target: dict, kk: Kuake | None,
             eprint(f"  [{n}/{len(target['items'])}] 下载 {it['name']}")
             try:
                 got = download(it["url"], local, expected_size=it.get("size"),
-                               token=args.token, label=it["name"])
+                               token=args.token, label=it["name"],
+                               workers=getattr(args, "workers", 6),
+                               accel=_accel(args))
                 rec["status"] = "downloaded"
                 rec["size"] = got
                 it["size"] = got
@@ -302,14 +369,14 @@ def process_target(args, repo: dict, target: dict, kk: Kuake | None,
     # ---- 上传 ----
     share = state.get("share")
     uploaded_this_run = 0
-    if do_upload and kk is not None:
+    if do_upload and up is not None:
         pending = [it for it in target["items"]
                    if state["items"][it["id"]].get("status") != "too_big"]
         if pending:
             eprint(f"  准备网盘目录 {rdir}")
             try:
-                kk.ensure_dir(rdir)
-                remote = kk.list_dir(rdir)
+                up.ensure_dir(rdir)
+                remote = up.list_dir(rdir)
             except KuakeError as e:
                 errors.append(f"网盘目录准备失败：{e}")
                 remote = {}
@@ -326,6 +393,11 @@ def process_target(args, repo: dict, target: dict, kk: Kuake | None,
                         rec["error"] = "本地文件缺失且无下载地址"
                         errors.append(f"{it['name']}：本地文件缺失")
                         continue
+                    if getattr(args, "no_download", False):
+                        rec["status"] = "pending"
+                        rec["error"] = "本地缺失（--no-download，未补下载）"
+                        errors.append(f"{it['name']}：本地缺失，未补下载")
+                        continue
                     if max_bytes and (it.get("size") or 0) > max_bytes:
                         rec["status"] = "too_big"
                         rec["error"] = f"超过 --max-file-mb {max_file_mb}"
@@ -337,7 +409,9 @@ def process_target(args, repo: dict, target: dict, kk: Kuake | None,
                             it["size"] = ghsource.head_size(it["url"], args.token)
                             rec["size"] = it["size"]
                         download(it["url"], local, expected_size=it.get("size"),
-                                 token=args.token, label=it["name"])
+                                 token=args.token, label=it["name"],
+                                 workers=getattr(args, "workers", 6),
+                                 accel=_accel(args))
                     except Exception as e:
                         rec["status"] = "failed"
                         rec["error"] = f"补下载失败：{e}"
@@ -365,7 +439,7 @@ def process_target(args, repo: dict, target: dict, kk: Kuake | None,
 
                 eprint(f"  上传 {it['name']}  ({human(size)})")
                 try:
-                    kk.upload(local, f"{rdir}/{it['name']}", parallel=parallel)
+                    up.upload(local, f"{rdir}/{it['name']}", parallel=parallel)
                     rec["status"] = "uploaded"
                     rec["remote_path"] = f"{rdir}/{it['name']}"
                     rec.pop("error", None)
@@ -382,7 +456,7 @@ def process_target(args, repo: dict, target: dict, kk: Kuake | None,
                 note = work / "_归档说明.md"
                 note.write_text(build_readme(repo, target, rdir, target["items"],
                                             filtered), encoding="utf-8")
-                kk.upload(note, f"{rdir}/_归档说明.md", parallel=parallel)
+                up.upload(note, f"{rdir}/_归档说明.md", parallel=parallel)
             except Exception as e:
                 eprint(f"    归档说明上传失败（不影响主流程）：{e}")
 
@@ -451,6 +525,10 @@ def add_source_args(p: argparse.ArgumentParser) -> None:
                    help="只取匹配的 Release 资产，可多次；如 --asset-glob '*windows*'")
     p.add_argument("--exclude-glob", action="append", default=[], help="排除匹配的资产，可多次")
     p.add_argument("--max-assets", type=int, default=0, help="每个 Release 最多取几个资产（0=不限）")
+    p.add_argument("--accelerator", default="doget",
+                   help="下载加速通道：doget（默认，doget.nocsdn.com）| none")
+    p.add_argument("--workers", type=int, default=6,
+                   help="分段下载的并发连接数（默认 6；1=单连接。仅对支持 Range 的文件生效）")
     p.add_argument("--common", dest="common", action="store_true", default=None,
                    help="只留常见产物（默认开）：砍 32 位/armv6/v7/rpm/pkg/ipa，同平台同架构只留一种格式")
     p.add_argument("--all-assets", dest="common", action="store_false",
@@ -476,6 +554,15 @@ def add_upload_args(p: argparse.ArgumentParser) -> None:
                    help="远端同名文件处理：replace（默认，旧文件改名 .bak）| skip")
     p.add_argument("--max-file-mb", type=int, default=0, help="单文件大小上限 MB（0=不限）")
     p.add_argument("--no-share", action="store_true", help="只上传，不创建分享链接")
+    p.add_argument("--backend", choices=["alist", "kuake"], default="alist",
+                   help="上传通道：alist（默认，可多网盘）| kuake（夸克直传）")
+    p.add_argument("--alist-url", default=None, help="AList 地址，默认 http://127.0.0.1:5244")
+    p.add_argument("--alist-user", default=None, help="AList 用户名，默认 admin")
+    p.add_argument("--alist-password", default=None, help="AList 密码（或读 ALIST_PASSWORD）")
+    p.add_argument("--alist-mount", default="/quark",
+                   help="AList 里该网盘的挂载路径，默认 /quark")
+    p.add_argument("--no-download", action="store_true",
+                   help="只传本地已下好的文件，缺的不补下载（先出结果、稍后补全用）")
     p.add_argument("--refresh-share", action="store_true",
                    help="强制重新创建分享链接（默认复用未过期的旧链接）")
 
@@ -499,6 +586,19 @@ def cmd_doctor(args) -> int:
     except KuakeError as e:
         add("kuake 可执行文件", False, str(e))
         kk = None
+
+    try:
+        from alist import Alist
+        al = Alist(base_url=getattr(args, "alist_url", None),
+                   username=getattr(args, "alist_user", None),
+                   password=getattr(args, "alist_password", None))
+        if not al.ping():
+            add("AList 上传通道", False, f"{al.base} 无响应（tools/alist.exe server 启动）")
+        else:
+            al.login()
+            add("AList 上传通道", True, f"{al.base}（挂载 {getattr(args, 'alist_mount', '/quark')}）")
+    except Exception as e:
+        add("AList 上传通道", False, str(e)[:90])
 
     cookie = args.cookie or os.environ.get("KUAKE_COOKIE") or _dotenv_cookie()
     add("夸克 Cookie", bool(cookie), "已配置" if cookie else
@@ -535,11 +635,29 @@ def cmd_doctor(args) -> int:
     if args.json:
         print(json.dumps(info, ensure_ascii=False, indent=2))
     else:
-        print(f"gh2quark {VERSION} · 环境自检\n")
+        print(f"gh2pan {VERSION} · 环境自检\n")
         for c in info["checks"]:
             print(f"  [{'✓' if c['ok'] else '✗'}] {c['name']}: {c['detail']}")
         print()
     return 0 if ok else 1
+
+
+def load_dotenv(path: Path | None = None) -> None:
+    """把项目根目录 .env 注入环境变量（不覆盖已有值）。
+
+    Cookie、AList 密码这类东西只走环境，不进代码、不进日志。
+    """
+    env = path or (Path(__file__).resolve().parent.parent / ".env")
+    if not env.is_file():
+        return
+    for line in env.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k, v = k.strip(), v.strip().strip("'\"")
+        if k and k not in os.environ:
+            os.environ[k] = v
 
 
 def _dotenv_cookie() -> str:
@@ -627,12 +745,19 @@ def _run_common(args, do_download: bool, do_upload: bool, do_share: bool) -> int
         return 0
 
     kk = None
-    if do_upload or do_share:
+    up = None
+    if do_upload:
+        up, backend_used = build_uploader(args)
+        if up is not None:
+            eprint(f"  上传通道：{backend_used}")
+    if do_share:
+        # 分享一律走网盘原生接口，AList 只负责传
         kk = Kuake(args.kuake, cookie=args.cookie)
 
     reps = []
     for t in targets:
-        rep = process_target(args, repo, t, kk, do_download, do_upload, do_share)
+        rep = process_target(args, repo, t, kk, do_download, do_upload, do_share,
+                             filtered, up)
         reps.append(rep)
 
     summarize(reps, args.json)
@@ -685,17 +810,17 @@ def cmd_status(args) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="gh2quark",
+        prog="gh2pan",
         description="把 GitHub 仓库的 Release 资产 / 源码归档 / README 直链存进夸克网盘，并生成分享链接。",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""示例:
-  python scripts/gh2quark.py doctor
-  python scripts/gh2quark.py plan guohuiyuan/go-music-dl
-  python scripts/gh2quark.py run  guohuiyuan/go-music-dl --asset-glob '*windows*'
-  python scripts/gh2quark.py run  eternity4719/HowToLiveBetter --days 0
+  python scripts/gh2pan.py doctor
+  python scripts/gh2pan.py plan guohuiyuan/go-music-dl
+  python scripts/gh2pan.py run  guohuiyuan/go-music-dl --asset-glob '*windows*'
+  python scripts/gh2pan.py run  eternity4719/HowToLiveBetter --days 0
 """,
     )
-    p.add_argument("-v", "--version", action="version", version=f"gh2quark {VERSION}")
+    p.add_argument("-v", "--version", action="version", version=f"gh2pan {VERSION}")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     sp = sub.add_parser("doctor", help="检查 Python / kuake / Cookie / GitHub API 是否就绪")
@@ -734,6 +859,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    load_dotenv()
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)

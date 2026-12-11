@@ -1,14 +1,14 @@
 ---
-name: gh2quark
+name: gh2pan
 description: |
   把一个 GitHub 仓库的产物归档进夸克网盘并生成分享链接。优先取 Release 资产（可按平台/文件名过滤），
   没有 Release 就归档默认分支源码 zip，README 里的直链文件一并抓取；网盘按 /GitHub/{owner}/{repo}/{tag}/
   组织，上传后创建分享链接（默认永久、无提取码），产出 JSON + Markdown 报告。
   上传与分享由 kuake_cli（Go，AGPL-3.0，Windows 原生可用）执行，凭证走 KUAKE_COOKIE / .env。
-  触发词：GitHub 存网盘、把仓库放夸克、Release 备份到夸克、生成夸克分享链接、归档 GitHub 项目、gh2quark。
+  触发词：GitHub 存网盘、把仓库放夸克、Release 备份到夸克、生成夸克分享链接、归档 GitHub 项目、gh2pan。
 ---
 
-# gh2quark · GitHub → 夸克网盘
+# gh2pan · GitHub → 夸克网盘
 
 给一个仓库地址，产出**网盘目录 + 分享链接 + 归档报告**。
 
@@ -21,7 +21,7 @@ description: |
 ## 动手前：先自检
 
 ```bash
-python <skill>/scripts/gh2quark.py doctor
+python <skill>/scripts/gh2pan.py doctor
 ```
 
 - `kuake 可执行文件` ✗ → 跑 `python <skill>/scripts/install.py`
@@ -33,7 +33,7 @@ python <skill>/scripts/gh2quark.py doctor
 **1. 先 plan，看清体积**
 
 ```bash
-python <skill>/scripts/gh2quark.py plan <owner/repo> [--asset-glob "*windows*"]
+python <skill>/scripts/gh2pan.py plan <owner/repo> [--asset-glob "*windows*"]
 ```
 
 必须看两件事：**条目数**与**合计体积**。一个仓库几十个资产、合计上 GB 很常见（如 go-music-dl 单个 Release 有 49 个资产）。
@@ -57,7 +57,7 @@ python <skill>/scripts/gh2quark.py plan <owner/repo> [--asset-glob "*windows*"]
 **2. 再 run，一次跑完**
 
 ```bash
-python <skill>/scripts/gh2quark.py run <owner/repo> [参数]
+python <skill>/scripts/gh2pan.py run <owner/repo> [参数]
 ```
 
 常用组合：
@@ -85,7 +85,7 @@ python <skill>/scripts/gh2quark.py run <owner/repo> [参数]
 网盘目录  /GitHub/guohuiyuan/go-music-dl/v1.1.9
 分享链接  https://pan.quark.cn/s/xxxxxxxx
 文件      6/6 个 · 67.2 MB
-报告      ~/.gh2quark/cache/guohuiyuan__go-music-dl/v1.1.9/report.md
+报告      ~/.gh2pan/cache/guohuiyuan__go-music-dl/v1.1.9/report.md
 ```
 
 回复用户时必须包含：**分享链接**（有提取码就连提取码）、**网盘目录**、**文件数与体积**、**失败项（如果有）**。
@@ -141,7 +141,7 @@ python <skill>/scripts/gh2quark.py run <owner/repo> [参数]
 本地缓存（可断点续跑）：
 
 ```
-~/.gh2quark/cache/guohuiyuan__go-music-dl/v1.1.9/
+~/.gh2pan/cache/guohuiyuan__go-music-dl/v1.1.9/
 ├── files/                ← 下载的文件
 ├── state.json            ← 每个条目的状态、远端路径
 ├── report.json           ← 机读报告

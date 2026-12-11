@@ -1,0 +1,19 @@
+# 凭证（Cookie 等同登录态，绝不提交）
+.env
+.env.local
+
+# 下载的二进制
+tools/kuake
+tools/kuake.exe
+tools/*.exe
+
+# 运行产物
+__pycache__/
+*.pyc
+.cache/
+out/
+*.part
+
+# 系统
+.DS_Store
+Thumbs.db

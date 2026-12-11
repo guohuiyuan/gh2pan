@@ -1,0 +1,111 @@
+# 故障排查
+
+永远从自检开始：
+
+```bash
+python scripts/gh2quark.py doctor
+```
+
+---
+
+## 1. 找不到 kuake 可执行文件
+
+```
+KuakeError: 找不到 kuake 可执行文件。
+```
+
+按顺序找：`--kuake` 参数 → `KUAKE_BIN` → `<项目>/tools/kuake[.exe]` → `~/.gh2quark/bin/kuake[.exe]` → `PATH`。
+
+```bash
+python scripts/install.py                 # 自动下当前平台的二进制
+python scripts/install.py --force         # 重装
+python scripts/install.py --version v1.6.0
+```
+
+平台支持：Windows amd64、Linux amd64/arm64、macOS amd64/arm64。**Windows 原生可用**（这也是选 kuake 而不是官方 WSL-only CLI 的原因）。
+
+## 2. Cookie 失效
+
+`doctor` 里 `[✗] 夸克登录态: Cookie 可能已过期`。
+
+- 重新取 Cookie（见 `auth.md`），覆盖 `.env` 的 `KUAKE_COOKIE`。
+- 别用 `__puus` 单值凑：上传/分享需要完整 Cookie 段。
+- 频繁失效 → 换 `kuake auth save` 持久化，或确认没在别处重复登录。
+
+## 3. GitHub API 配额用尽
+
+```
+GitHub API 配额用尽（20:31:07 重置）。设置 GITHUB_TOKEN 可提到 5000 次/小时。
+```
+
+未认证 60 次/小时。`plan` 一次大约 3 次调用（仓库、Release、README），跑几十个仓库就会撞线。
+
+```bash
+export GITHUB_TOKEN=ghp_xxx      # 只读 public_repo 即可
+```
+
+注意：**资产下载不占 API 配额**（走 objects.githubusercontent.com），只有元数据查询占。
+
+## 4. 下载很慢
+
+GitHub 直连在国内经常只有 100 KB/s 级。本机实测：走代理 880 KB/s，直连 118 KB/s。
+
+- 让 `HTTP_PROXY` / `HTTPS_PROXY` 指向可用代理，再跑。
+- 中断了不要重来：`.part` 残片会 HTTP Range 续传。
+- 大仓库（源码 zip 上 GB）先 `plan` 看体积，必要时 `--max-file-mb` 设闸。
+
+## 5. 目录已存在 / 同名冲突
+
+- 建目录是幂等的：`已存在`、`exist`、`同名冲突`、`doloading` 都被当作成功。
+- 远端已有同名但大小不同的文件：默认 `--on-conflict replace`，把旧文件 `rename` 成 `{原名}.bak-{时间戳}` 再上传；`--on-conflict skip` 则保留旧文件、跳过上传。
+- 本项目**没有删除能力**，旧文件只能自己到夸克 App 里清。
+
+## 6. 上传中途断掉
+
+重跑同一条命令：
+
+```bash
+python scripts/gh2quark.py push owner/repo
+```
+
+已 `uploaded` 的条目会通过远端 `list` 比对大小直接跳过，只补没传完的。
+如果整段网络都不可用，`fetch` 阶段可以离线完成，等网络恢复再 `push`。
+
+## 7. 分享失败
+
+- `没有成功上传的文件，跳过分享`：先看 `report.md` 的失败项。
+- 目录刚建好、文件还在服务端处理时分享可能失败，等几秒重跑 `push`。
+- 分享接口对频率敏感：`--release all` 一次建几十个分享容易触发限流，建议分批。
+
+## 8. Windows 中文乱码 / 输出截断
+
+脚本启动时把 stdout/stderr 强制成 UTF-8；若在 GBK 控制台里仍乱码：
+
+```bash
+chcp 65001
+```
+
+或在 PowerShell 里 `$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new()`。
+
+## 9. 代理导致的 TLS 错误
+
+`SSL: CERTIFICATE_VERIFY_FAILED` / `Connection reset`：
+
+- 确认 `HTTPS_PROXY` 指向的代理还活着（本机常见 `127.0.0.1:62868` / `7897`，端口会变）。
+- 公司网络拦截时，给 Python 配 `REQUESTS_CA_BUNDLE` 不管用（本工具用 urllib），改设 `SSL_CERT_FILE` 指向企业根证书。
+
+## 10. `plan` 里出现一堆没用的链接
+
+README 里的徽章、localhost 示例、star-history 图已被过滤。若还有噪声：
+
+- `--no-links` 整体关掉；
+- `--max-links 0` 只保留索引不补直链；
+- 或直接把该链接从归档范围里排除——索引区只是记录，不会下载。
+
+## 11. 想知道上次跑到哪了
+
+```bash
+python scripts/gh2quark.py status
+```
+
+或看 `~/.gh2quark/cache/{owner}__{repo}/{tag}/state.json` 里每个条目的 `status` 与 `error`。

@@ -273,6 +273,7 @@ def download(url: str, dest: Path, expected_size: int | None = None,
         if expected_size is None or dest.stat().st_size == expected_size:
             return dest.stat().st_size
 
+    orig_url = url
     if accel is not None and getattr(accel, "name", "none") != "none":
         try:
             url = accel.resolve(url)
@@ -298,4 +299,15 @@ def download(url: str, dest: Path, expected_size: int | None = None,
                 sys.stderr.write("\r    分段下载失败，改用单连接重试\n")
             part.unlink(missing_ok=True)
 
-    return _download_serial(url, dest, size, token, retries, quiet, label)
+    try:
+        return _download_serial(url, dest, size, token, retries, quiet, label)
+    except DownloadError:
+        # 加速站会 522 / 断流，这时候别让整条流水线卡死——回原链接再试一次
+        if url != orig_url:
+            if not quiet:
+                sys.stderr.write("\r    加速通道失败，回退直连重试\n")
+            part.unlink(missing_ok=True)
+            for suf in ("-shm", "-wal"):
+                Path(str(part) + suf).unlink(missing_ok=True)
+            return _download_serial(orig_url, dest, size, token, retries, quiet, label)
+        raise

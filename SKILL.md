@@ -71,7 +71,7 @@ python <skill>/scripts/gh2pan.py run <owner/repo> [参数]
 | 场景 | 命令 |
 |---|---|
 | 默认（常见产物 + README，只传夸克） | `run owner/repo` |
-| 夸克 + 百度同时归档 | `run owner/repo --pan quark --pan baidu` |
+| 只传夸克 | `run owner/repo --pan quark` |
 | 只传百度 | `run owner/repo --pan baidu` |
 | 只要 Windows 包 | `run owner/repo --asset-glob "*windows*"` |
 | 指定历史版本 | `run owner/repo --release tag:v1.1.8` |
@@ -107,7 +107,7 @@ python <skill>/scripts/gh2pan.py run <owner/repo> [参数]
 
 | 参数 | 说明 |
 |---|---|
-| `--pan quark\|baidu` | 目标网盘，可多次；默认读 `GH2PAN_PANS`，再没有就 quark |
+| `--pan quark\|baidu` | 目标网盘，可多次；默认读 `GH2PAN_PANS`，再没有就**两个都传**（一个 repo 出两条链接） |
 | `--release latest\|all\|tag:X` | 默认 `latest`（含 pre-release 的仓库会退到列表第一条） |
 | `--asset-glob` / `--exclude-glob` | 按文件名 glob 过滤，可多次 |
 | `--common` / `--all-assets` | 只留常见产物（默认开）/ 全量归档 |

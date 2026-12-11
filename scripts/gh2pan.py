@@ -32,6 +32,8 @@ from kuakecli import Kuake, KuakeError  # noqa: E402
 VERSION = "2.0.0"
 # 归档默认落在这个网盘顶层目录里，两个网盘同名，方便在 App 里一眼找到
 DEFAULT_ROOT = "/b站分享"
+# 一个 repo 默认就出两条链接：夸克一条、百度一条
+DEFAULT_PANS = ("quark", "baidu")
 HOME = Path(os.environ.get("GH2PAN_HOME") or (Path.home() / ".gh2pan"))
 PROJECT_ROOT = HERE.parent
 
@@ -335,12 +337,12 @@ def parse_pans(args) -> list[str]:
     """--pan → 网盘名列表（去重、保序）。
 
     写法：`--pan quark`、`--pan baidu`、`--pan quark --pan baidu`。
-    没给就读 GH2PAN_PANS（逗号分隔），再没有就默认夸克。
+    没给就读 GH2PAN_PANS（逗号分隔），再没有就默认「夸克 + 百度」两个都要。
     """
     raw = list(getattr(args, "pan", None) or [])
     if not raw:
         env = (os.environ.get("GH2PAN_PANS") or "").strip()
-        raw = [x.strip() for x in env.split(",") if x.strip()] or ["quark"]
+        raw = [x.strip() for x in env.split(",") if x.strip()] or list(DEFAULT_PANS)
     out: list[str] = []
     for spec in raw:
         # 兼容旧写法 baidu:/baidu —— 冒号后面那截已经没意义了，丢掉
@@ -399,6 +401,18 @@ def build_pans(args) -> list[Pan]:
     return pans
 
 
+def _expected_size(it: dict) -> int | None:
+    """下载时用来校验的期望字节数。
+
+    源码 zip 的 size 是树统计估出来的（压缩前字节数），只能当量级参考：
+    实测 ERRRC/xingcezhenti 估 43.7 MB、实际 zip 30.4 MB，拿它校验会一直
+    报「大小不符」并无限重试。所以源码包一律不校验。
+    """
+    if it.get("kind") == "source-archive":
+        return None
+    return it.get("size")
+
+
 def _need_download(args, it: dict, rec: dict, max_bytes: int,
                    max_file_mb: int, errors: list[str]) -> bool:
     """本地缺文件时按需补下载。返回 True 表示可以继续上传。"""
@@ -427,7 +441,7 @@ def _need_download(args, it: dict, rec: dict, max_bytes: int,
         if not it.get("size"):
             it["size"] = ghsource.head_size(it["url"], args.token)
             rec["size"] = it["size"]
-        download(it["url"], local, expected_size=it.get("size"),
+        download(it["url"], local, expected_size=_expected_size(it),
                  token=args.token, label=it["name"],
                  workers=getattr(args, "workers", 6), accel=_accel(args))
         return True
@@ -585,7 +599,7 @@ def process_target(args, repo: dict, target: dict,
 
             eprint(f"  [{n}/{len(target['items'])}] 下载 {it['name']}")
             try:
-                got = download(it["url"], local, expected_size=it.get("size"),
+                got = download(it["url"], local, expected_size=_expected_size(it),
                                token=args.token, label=it["name"],
                                workers=getattr(args, "workers", 6),
                                accel=_accel(args))
@@ -732,7 +746,8 @@ def add_upload_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--max-file-mb", type=int, default=0, help="单文件大小上限 MB（0=不限）")
     p.add_argument("--no-share", action="store_true", help="只上传，不创建分享链接")
     p.add_argument("--pan", action="append", default=[],
-                   help="目标网盘，可多次：quark / baidu。默认读 GH2PAN_PANS，再没有就 quark")
+                   help="目标网盘，可多次：quark / baidu。默认读 GH2PAN_PANS，"
+                        "再没有就 quark+baidu 两个都传")
     p.add_argument("--baidupcs", default=None,
                    help="BaiduPCS-Go 可执行文件路径（默认在 tools/ 里找）")
     p.add_argument("--baidu-cookie", default=None,

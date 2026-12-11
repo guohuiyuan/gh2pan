@@ -56,7 +56,7 @@ python scripts/gh2pan.py plan guohuiyuan/go-music-dl
 python scripts/gh2pan.py run guohuiyuan/go-music-dl
 
 # 夸克 + 百度同时归档，各出各的链接
-python scripts/gh2pan.py run lmy414/ai-chan-sheets --pan quark --pan baidu
+python scripts/gh2pan.py run ERRRC/xingcezhenti
 
 # 指定版本、7 天有效（默认就是永久 + 带提取码）
 python scripts/gh2pan.py run owner/repo --release tag:v1.2.3 --days 7
@@ -79,7 +79,7 @@ python scripts/gh2pan.py status
 | `run <repo>` | 全流程 |
 | `status` | 本地归档进度与分享链接 |
 
-常用参数：`--pan quark\|baidu`（可多次，默认读 `GH2PAN_PANS`，再没有就 quark）、
+常用参数：`--pan quark\|baidu`（可多次，默认读 `GH2PAN_PANS`，再没有就两个都传）、
 `--accelerator doget\|none`（下载加速）、`--release latest\|all\|tag:X`、
 `--common`/`--all-assets`（常见产物，默认开）、`--no-readme`、`--asset-glob`、
 `--exclude-glob`、`--max-assets`、`--workers`、`--include-source`、`--max-links`、

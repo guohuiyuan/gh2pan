@@ -1002,10 +1002,10 @@ def cmd_status(args) -> int:
         return 0
     print(f"{'仓库':<38} {'版本':<14} {'文件':<8} {'更新时间':<20} 分享链接")
     for r in rows:
-        sh = r["shares"]
-        first = "  ".join(f"[{k}] {v}" for k, v in sh.items()) or "—"
+        sh = list(r["shares"].items())
+        first = f"[{sh[0][0]}] {sh[0][1]}" if sh else "—"
         print(f"{r['repo']:<38} {r['tag']:<14} {r['items']:<8} {r['updated']:<20} {first}")
-        for k, v in list(sh.items())[1:]:
+        for k, v in sh[1:]:
             print(f"{'':<38} {'':<14} {'':<8} {'':<20} [{k}] {v}")
     return 0
 

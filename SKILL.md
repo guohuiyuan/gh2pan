@@ -92,9 +92,10 @@ python <skill>/scripts/gh2pan.py run <owner/repo> [参数]
 仓库      guohuiyuan/go-music-dl
 版本      v1.1.9
 网盘目录  /b站分享/guohuiyuan/go-music-dl/v1.1.9
-分享      [quark] https://pan.quark.cn/s/xxxxxxxx
-分享      [baidu] https://pan.baidu.com/s/1yyyyyyyy
-提取码    [baidu] 7134
+分享      [quark] https://pan.quark.cn/s/xxxxxxxx?pwd=1oXX
+提取码    [quark] 1oXX
+分享      [baidu] https://pan.baidu.com/s/1yyyyyyyy?pwd=os5l
+提取码    [baidu] os5l
 文件      6/6 个 · 67.2 MB
 报告      ~/.gh2pan/cache/guohuiyuan__go-music-dl/v1.1.9/report.md
 ```

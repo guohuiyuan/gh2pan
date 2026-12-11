@@ -1,5 +1,9 @@
 # gh2pan
 
+[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
+[![Python](https://img.shields.io/badge/python-3.8%2B-3776AB.svg)](https://www.python.org/)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](#安装)
+
 **把一个 GitHub 仓库的产物存进你的网盘，并给出网盘原生的分享链接。**
 
 给它一个仓库地址，它会：
@@ -24,18 +28,11 @@ GitHub repo ─▶ 发现 ─▶ 下载(加速/分段) ─▶ kuake_cli ──�
 ```bash
 git clone https://github.com/guohuiyuan/gh2pan.git
 cd gh2pan
-python scripts/install.py            # 下载当前平台的 kuake
-cp .env.example .env                 # 填 KUAKE_COOKIE / BAIDU_COOKIE（见 references/auth.md）
+python scripts/install.py --with-baidu   # 自动下 kuake + BaiduPCS-Go 到 ~/.gh2pan/bin
+cp .env.example .env                     # 填 KUAKE_COOKIE / BAIDU_COOKIE（见 references/auth.md）
 ```
 
-**装 BaiduPCS-Go**（要传百度才需要）：
-
-```bash
-cd tools
-# 从 https://github.com/qjfoidnh/BaiduPCS-Go/releases 下
-# BaiduPCS-Go-v4.0.2-windows-x64.zip 解压到这里，得到
-#   tools/BaiduPCS-Go-v4.0.2-windows-x64/BaiduPCS-Go.exe
-```
+只传夸克的话 `--with-baidu` 可以省掉。两个客户端都装在 `~/.gh2pan/bin`，不污染系统 PATH。
 
 不用手动 `login`——gh2pan 每次跑都会用 `.env` 里的 `BAIDU_COOKIE` 自动登录，
 登录态存在 `~/.gh2pan/baidupcs/`，跟你本机其它百度账号互不干扰。
@@ -44,7 +41,8 @@ cd tools
 python scripts/gh2pan.py doctor      # 自检：Python / kuake / BaiduPCS-Go / 两个 Cookie / GitHub API
 ```
 
-要求：Python 3.8+，至少一个网盘账号。`install.py --skill` 会把 skill 复制进 `~/.workbuddy/skills/gh2pan`。
+要求：Python 3.8+，至少一个网盘账号。`install.py --skill` 会把 skill 复制进 `~/.workbuddy/skills/gh2pan`，
+并把 `.env` 同步到 `~/.gh2pan/.env`，换个工作目录也能跑。
 
 ## 快速开始
 

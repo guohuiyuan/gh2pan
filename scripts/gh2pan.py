@@ -158,7 +158,7 @@ def build_readme(repo: dict, target: dict, rdir: str, items: list[dict],
 
 
 def build_report(repo: dict, target: dict, rdir: str, state: dict,
-                 share: dict | None, errors: list[str]) -> dict:
+                 shares: dict | None, errors: list[str]) -> dict:
     items = []
     for it in target["items"]:
         rec = state["items"].get(it["id"], {})
@@ -168,9 +168,11 @@ def build_report(repo: dict, target: dict, rdir: str, state: dict,
             "size": it.get("size"),
             "status": rec.get("status", "pending"),
             "remote_path": rec.get("remote_path", ""),
+            "pans": rec.get("pans") or {},
             "error": rec.get("error", ""),
         })
-    ok = [i for i in items if i["status"] in ("uploaded", "skipped")]
+    ok = [i for i in items if i["status"] in ("uploaded", "skipped", "partial")]
+    shares = shares or {}
     return {
         "tool": f"gh2pan/{VERSION}",
         "generated_at": now_iso(),
@@ -184,7 +186,9 @@ def build_report(repo: dict, target: dict, rdir: str, state: dict,
         "release": target.get("release"),
         "tag": target["tag"],
         "remote_dir": rdir,
-        "share": share,
+        "shares": shares,
+        # 兼容旧调用方：只取第一个分享
+        "share": next(iter(shares.values()), None),
         "items": items,
         "links": target.get("links") or [],
         "stats": {
@@ -198,21 +202,28 @@ def build_report(repo: dict, target: dict, rdir: str, state: dict,
 
 
 def report_markdown(rep: dict) -> str:
-    s = rep["share"] or {}
-    exp = s.get("expires_at_formatted") or ("永久" if s else "—")
-    if exp.startswith("2100"):  # kuake 对永久分享返回 2100-01-01
-        exp = "永久"
+    shares = rep.get("shares") or {}
+    names = "、".join(shares.keys()) or "未分享"
     lines = [
-        f"# {rep['repo']['full_name']} @ {rep['tag']} → 夸克网盘",
+        f"# {rep['repo']['full_name']} @ {rep['tag']} → {names}",
         "",
         "| 项 | 值 |",
         "| --- | --- |",
         f"| 仓库 | {rep['repo']['url']} |",
         f"| 版本 | {rep['tag']} |",
         f"| 网盘目录 | `{rep['remote_dir']}` |",
-        f"| 分享链接 | {s.get('share_url') or '未创建'} |",
-        f"| 提取码 | {s.get('passcode') or '无'} |",
-        f"| 有效期 | {exp} |",
+    ]
+    if shares:
+        for pan, s in shares.items():
+            exp = s.get("expires_at_formatted") or "永久"
+            if exp.startswith("2100"):  # kuake 对永久分享返回 2100-01-01
+                exp = "永久"
+            lines.append(f"| {pan} 分享 | {s.get('share_url') or '未创建'} |")
+            lines.append(f"| {pan} 提取码 | {s.get('passcode') or '无'} |")
+            lines.append(f"| {pan} 有效期 | {exp} |")
+    else:
+        lines.append("| 分享链接 | 未创建 |")
+    lines += [
         f"| 文件 | {rep['stats']['ok']}/{rep['stats']['total']} 个 · {human(rep['stats']['bytes'])} |",
         f"| 生成时间 | {rep['generated_at']} |",
         "",
@@ -223,8 +234,8 @@ def report_markdown(rep: dict) -> str:
     ]
     for i, it in enumerate(rep["items"], 1):
         status = {"uploaded": "已上传", "skipped": "已存在（跳过）",
-                  "too_big": "跳过（超限）", "failed": "失败",
-                  "pending": "未处理"}.get(it["status"], it["status"])
+                  "partial": "部分网盘完成", "too_big": "跳过（超限）",
+                  "failed": "失败", "pending": "未处理"}.get(it["status"], it["status"])
         lines.append(f"| {i} | {it['name']} | {human(it['size']) if it.get('size') else '未知'} | {status} |")
 
     if rep["links"]:
@@ -288,9 +299,89 @@ def _accel(args):
     return _ACCEL_CACHE[name]
 
 
-def build_uploader(args):
-    """按 --backend 造上传器。AList 连不上时退回 kuake，并明确告警。"""
+class Pan:
+    """一个目标网盘：上传器 + AList 挂载路径 + 原生分享器。
+
+    上传与分享是两条独立的路：
+      - 上传走 AList（一个 /api/fs/put 覆盖所有挂载的网盘）
+      - 分享走各家自己的接口（夸克 kuake_cli / 百度 baidupan.py）
+    因为 AList 的 /s/ 链接是它自己的页面，机器一关就废，不能当成品链接。
+    """
+
+    def __init__(self, name: str, uploader, mount: str = "",
+                 sharer=None, backend: str = "alist"):
+        self.name = name
+        self.uploader = uploader
+        self.mount = mount
+        self.sharer = sharer
+        self.backend = backend
+
+    def __repr__(self) -> str:
+        return f"<Pan {self.name} backend={self.backend} mount={self.mount or '-'}>"
+
+
+DEFAULT_MOUNTS = {"quark": "/quark", "baidu": "/baidu", "aliyundrive": "/ali"}
+
+_SHARER_CACHE: dict[str, object] = {}
+
+
+def parse_pans(args) -> list[tuple[str, str]]:
+    """--pan → [(网盘名, AList 挂载路径)]。
+
+    写法：`--pan quark`、`--pan baidu:/baidu`、`--pan quark --pan baidu`。
+    没给就读 GH2PAN_PANS（逗号分隔），再没有就默认夸克。
+    """
+    raw = list(getattr(args, "pan", None) or [])
+    if not raw:
+        env = (os.environ.get("GH2PAN_PANS") or "").strip()
+        raw = [x.strip() for x in env.split(",") if x.strip()] or ["quark"]
+    out = []
+    for spec in raw:
+        spec = spec.strip()
+        if ":" in spec:
+            name, _, mount = spec.partition(":")
+        else:
+            name = spec
+            # 只指定了一个网盘时，--alist-mount 就是它的挂载路径
+            if len(raw) == 1 and getattr(args, "alist_mount", None):
+                mount = args.alist_mount
+            else:
+                mount = DEFAULT_MOUNTS.get(spec.lower(), "/" + spec)
+        name = name.strip().lower()
+        out.append((name, (mount or "/" + name).strip()))
+    return out
+
+
+def _make_sharer(name: str, args):
+    """按网盘名造原生分享器；凭据缺失返回 None（只上传不分享）。"""
+    if name in _SHARER_CACHE:
+        return _SHARER_CACHE[name]
+    sharer = None
+    try:
+        if name == "quark":
+            sharer = Kuake(args.kuake, cookie=args.cookie)
+        elif name == "baidu":
+            import baidupan
+            sharer = baidupan.from_env()
+            if sharer is None:
+                eprint("! 百度：没配 BAIDU_COOKIE，能上传但生成不了 pan.baidu.com 链接")
+            else:
+                sharer.login()
+        else:
+            eprint(f"! {name}：还没实现原生分享，只上传")
+    except Exception as e:
+        eprint(f"! {name} 分享器初始化失败：{e}")
+        sharer = None
+    _SHARER_CACHE[name] = sharer
+    return sharer
+
+
+def build_pans(args) -> list[Pan]:
+    """造出一组目标网盘。不可用的跳过并告警，不让整条流水线崩。"""
     backend = (getattr(args, "backend", None) or "alist").lower()
+    wanted = parse_pans(args)
+
+    al = None
     if backend == "alist":
         try:
             from alist import Alist
@@ -300,16 +391,161 @@ def build_uploader(args):
             if not al.ping():
                 raise RuntimeError(f"AList 无响应（{al.base}）")
             al.login()
-            return AlistUploader(al, getattr(args, "alist_mount", None) or "/quark"), "alist"
         except Exception as e:
             eprint(f"! AList 不可用（{e}），退回 kuake 直传")
-    return Kuake(args.kuake, cookie=args.cookie), "kuake"
+            al = None
+
+    pans: list[Pan] = []
+    for name, mount in wanted:
+        if al is not None:
+            uploader = AlistUploader(al, mount)
+            real_backend = "alist"
+        elif name == "quark":
+            uploader = Kuake(args.kuake, cookie=args.cookie)
+            real_backend = "kuake"
+        else:
+            eprint(f"! {name}：没有 AList 就传不了（直传只支持夸克），跳过")
+            continue
+        pans.append(Pan(name, uploader, mount if al is not None else "",
+                        _make_sharer(name, args), real_backend))
+    return pans
 
 
-def process_target(args, repo: dict, target: dict, kk: Kuake | None,
+def _need_download(args, it: dict, rec: dict, max_bytes: int,
+                   max_file_mb: int, errors: list[str]) -> bool:
+    """本地缺文件时按需补下载。返回 True 表示可以继续上传。"""
+    local = Path(rec["local"])
+    if local.is_file():
+        return True
+    if rec.get("status") == "skipped":
+        return False
+    if not it.get("url"):
+        rec["status"] = "failed"
+        rec["error"] = "本地文件缺失且无下载地址"
+        errors.append(f"{it['name']}：本地文件缺失")
+        return False
+    if getattr(args, "no_download", False):
+        rec["status"] = "pending"
+        rec["error"] = "本地缺失（--no-download，未补下载）"
+        errors.append(f"{it['name']}：本地缺失，未补下载")
+        return False
+    if max_bytes and (it.get("size") or 0) > max_bytes:
+        rec["status"] = "too_big"
+        rec["error"] = f"超过 --max-file-mb {max_file_mb}"
+        errors.append(f"{it['name']}：{rec['error']}")
+        return False
+    eprint(f"  补下载 {it['name']}")
+    try:
+        if not it.get("size"):
+            it["size"] = ghsource.head_size(it["url"], args.token)
+            rec["size"] = it["size"]
+        download(it["url"], local, expected_size=it.get("size"),
+                 token=args.token, label=it["name"],
+                 workers=getattr(args, "workers", 6), accel=_accel(args))
+        return True
+    except Exception as e:
+        rec["status"] = "failed"
+        rec["error"] = f"补下载失败：{e}"
+        errors.append(f"{it['name']}：{e}")
+        return False
+
+
+def _upload_to_pan(args, pan, work: Path, rdir: str, target: dict, state: dict,
+                   state_path: Path, max_bytes: int, max_file_mb: int,
+                   on_conflict: str, parallel: int, errors: list[str],
+                   filtered: list[dict] | None, repo: dict) -> int:
+    """把一个归档目录里的所有文件传到一个网盘。返回本轮新上传数量。"""
+    pending = [it for it in target["items"]
+               if state["items"][it["id"]].get("status") != "too_big"]
+    if not pending:
+        return 0
+    try:
+        pan.uploader.ensure_dir(rdir)
+        remote = pan.uploader.list_dir(rdir)
+    except Exception as e:
+        errors.append(f"[{pan.name}] 网盘目录准备失败：{e}")
+        return 0
+
+    n_up = 0
+    for it in pending:
+        rec = state["items"][it["id"]]
+        if not _need_download(args, it, rec, max_bytes, max_file_mb, errors):
+            save_state(state_path, state)
+            continue
+        local = Path(rec["local"])
+        size = local.stat().st_size
+        exist = remote.get(it["name"])
+        prec = rec.setdefault("pans", {}).setdefault(pan.name, {})
+
+        if exist is not None and exist != -1 and (exist == size or on_conflict == "skip"):
+            prec.update({"status": "skipped", "path": f"{rdir}/{it['name']}"})
+            continue
+        if exist == -1:
+            prec.update({"status": "skipped", "path": f"{rdir}/{it['name']}",
+                         "error": "远端同名目录"})
+            continue
+
+        if exist is not None and on_conflict == "replace":
+            bak = f"{it['name']}.bak-{time.strftime('%Y%m%d%H%M%S')}"
+            try:
+                if hasattr(pan.uploader, "rename"):
+                    pan.uploader.rename(f"{rdir}/{it['name']}", bak)
+                elif hasattr(pan.uploader, "_run"):
+                    pan.uploader._run(["rename", f"{rdir}/{it['name']}", bak], timeout=90)
+            except Exception as e:
+                eprint(f"    备份同名文件失败（继续覆盖）：{e}")
+
+        eprint(f"  [{pan.name}] 上传 {it['name']}  ({human(size)})")
+        try:
+            pan.uploader.upload(local, f"{rdir}/{it['name']}", parallel=parallel)
+            prec.clear()
+            prec.update({"status": "uploaded", "path": f"{rdir}/{it['name']}"})
+            remote[it["name"]] = size
+            n_up += 1
+        except Exception as e:
+            prec.update({"status": "failed", "error": str(e)})
+            errors.append(f"[{pan.name}] {it['name']}：{e}")
+        save_state(state_path, state)
+
+    # 归档说明
+    try:
+        note = work / "_归档说明.md"
+        note.write_text(build_readme(repo, target, rdir, target["items"], filtered),
+                        encoding="utf-8")
+        pan.uploader.upload(note, f"{rdir}/_归档说明.md", parallel=parallel)
+    except Exception as e:
+        eprint(f"    归档说明上传失败（不影响主流程）：{e}")
+    return n_up
+
+
+def _aggregate_status(state: dict, target: dict) -> None:
+    """把各网盘的结果汇总成条目的总状态。
+
+    uploaded = 所有网盘都有；partial = 只有部分网盘有；failed = 一个都没有。
+    """
+    for it in target["items"]:
+        rec = state["items"][it["id"]]
+        if rec.get("status") == "too_big":
+            continue
+        pr = rec.get("pans") or {}
+        if not pr:
+            continue
+        vals = [v.get("status") for v in pr.values()]
+        if all(v in ("uploaded", "skipped") for v in vals):
+            rec["status"] = "uploaded"
+            rec["remote_path"] = next(
+                (v.get("path") for v in pr.values() if v.get("path")), "")
+        elif any(v in ("uploaded", "skipped") for v in vals):
+            rec["status"] = "partial"
+        else:
+            rec["status"] = "failed"
+
+
+def process_target(args, repo: dict, target: dict,
                    do_download: bool, do_upload: bool, do_share: bool,
                    filtered: list[dict] | None = None,
-                   up=None) -> dict:
+                   pans: list[Pan] | None = None) -> dict:
+    pans = pans or []
     tag = target["tag"]
     work = cache_root(args) / slug(repo) / safe_seg(tag)
     files_dir = work / "files"
@@ -366,125 +602,54 @@ def process_target(args, repo: dict, target: dict, kk: Kuake | None,
                 errors.append(f"{it['name']}：{e}")
             save_state(state_path, state)
 
-    # ---- 上传 ----
-    share = state.get("share")
-    uploaded_this_run = 0
-    if do_upload and up is not None:
-        pending = [it for it in target["items"]
-                   if state["items"][it["id"]].get("status") != "too_big"]
-        if pending:
-            eprint(f"  准备网盘目录 {rdir}")
-            try:
-                up.ensure_dir(rdir)
-                remote = up.list_dir(rdir)
-            except KuakeError as e:
-                errors.append(f"网盘目录准备失败：{e}")
-                remote = {}
+    # ---- 上传（逐个网盘）----
+    shares: dict = state.setdefault("shares", {})
+    old_share = state.pop("share", None)
+    if old_share and not shares:
+        shares[old_share.get("provider") or "quark"] = old_share
 
-            for it in pending:
-                rec = state["items"][it["id"]]
-                local = Path(rec["local"])
-                if not local.is_file():
-                    # push 时本地可能缺文件（上次下载失败/被清理）：按需补下载
-                    if rec.get("status") == "skipped":
-                        continue
-                    if not it.get("url"):
-                        rec["status"] = "failed"
-                        rec["error"] = "本地文件缺失且无下载地址"
-                        errors.append(f"{it['name']}：本地文件缺失")
-                        continue
-                    if getattr(args, "no_download", False):
-                        rec["status"] = "pending"
-                        rec["error"] = "本地缺失（--no-download，未补下载）"
-                        errors.append(f"{it['name']}：本地缺失，未补下载")
-                        continue
-                    if max_bytes and (it.get("size") or 0) > max_bytes:
-                        rec["status"] = "too_big"
-                        rec["error"] = f"超过 --max-file-mb {max_file_mb}"
-                        errors.append(f"{it['name']}：{rec['error']}")
-                        continue
-                    eprint(f"  补下载 {it['name']}")
-                    try:
-                        if not it.get("size"):
-                            it["size"] = ghsource.head_size(it["url"], args.token)
-                            rec["size"] = it["size"]
-                        download(it["url"], local, expected_size=it.get("size"),
-                                 token=args.token, label=it["name"],
-                                 workers=getattr(args, "workers", 6),
-                                 accel=_accel(args))
-                    except Exception as e:
-                        rec["status"] = "failed"
-                        rec["error"] = f"补下载失败：{e}"
-                        errors.append(f"{it['name']}：{e}")
-                        save_state(state_path, state)
-                        continue
+    if do_upload and pans:
+        for pan in pans:
+            eprint(f"  ── {pan.name}（{pan.backend}"
+                   f"{' ' + pan.mount if pan.mount else ''}）")
+            _upload_to_pan(args, pan, work, rdir, target, state, state_path,
+                           max_bytes, max_file_mb, on_conflict, parallel,
+                           errors, filtered, repo)
+        _aggregate_status(state, target)
 
-                size = local.stat().st_size
-                exist = remote.get(it["name"])
-                if exist is not None and exist != -1 and (exist == size or on_conflict == "skip"):
-                    rec["status"] = "skipped"
-                    rec["remote_path"] = f"{rdir}/{it['name']}"
-                    continue
-                if exist == -1:
-                    rec["status"] = "skipped"
-                    rec["error"] = "远端同名目录"
-                    continue
-
-                if exist is not None and on_conflict == "replace":
-                    try:
-                        bak = f"{it['name']}.bak-{time.strftime('%Y%m%d%H%M%S')}"
-                        kk._run(["rename", f"{rdir}/{it['name']}", bak], timeout=90)
-                    except KuakeError as e:
-                        eprint(f"    备份同名文件失败（继续尝试覆盖）：{e}")
-
-                eprint(f"  上传 {it['name']}  ({human(size)})")
-                try:
-                    up.upload(local, f"{rdir}/{it['name']}", parallel=parallel)
-                    rec["status"] = "uploaded"
-                    rec["remote_path"] = f"{rdir}/{it['name']}"
-                    rec.pop("error", None)
-                    remote[it["name"]] = size
-                    uploaded_this_run += 1
-                except KuakeError as e:
-                    rec["status"] = "failed"
-                    rec["error"] = str(e)
-                    errors.append(f"{it['name']}：{e}")
-                save_state(state_path, state)
-
-            # 归档说明
-            try:
-                note = work / "_归档说明.md"
-                note.write_text(build_readme(repo, target, rdir, target["items"],
-                                            filtered), encoding="utf-8")
-                up.upload(note, f"{rdir}/_归档说明.md", parallel=parallel)
-            except Exception as e:
-                eprint(f"    归档说明上传失败（不影响主流程）：{e}")
-
-    # ---- 分享 ----
-    if do_share and kk is not None:
+    # ---- 分享（逐个网盘，各走原生接口）----
+    if do_share and pans:
         ok_cnt = sum(1 for it in target["items"]
-                     if state["items"][it["id"]].get("status") in ("uploaded", "skipped"))
-        exp_ms = (share or {}).get("expires_at") or 0
-        still_valid = bool((share or {}).get("share_url")) and (
-            not exp_ms or exp_ms > time.time() * 1000)
-        if ok_cnt == 0:
-            errors.append("没有成功上传的文件，跳过分享")
-        elif still_valid and not getattr(args, "refresh_share", False):
-            # 分享指向的是目录，新增文件会自动可见；复用可避免把分享列表刷成重复链接
-            eprint(f"  复用已有分享 {share['share_url']}")
-        else:
-            eprint(f"  创建分享链接 {rdir}")
+                     if state["items"][it["id"]].get("status")
+                     in ("uploaded", "skipped", "partial"))
+        for pan in pans:
+            if pan.sharer is None:
+                continue
+            prev = shares.get(pan.name) or {}
+            exp_ms = prev.get("expires_at") or 0
+            still_valid = bool(prev.get("share_url")) and (
+                not exp_ms or exp_ms > time.time() * 1000)
+            if ok_cnt == 0:
+                errors.append(f"[{pan.name}] 没有成功上传的文件，跳过分享")
+                continue
+            if still_valid and not getattr(args, "refresh_share", False):
+                # 目录型分享是活的，新增文件自动可见；复用避免刷出一堆重复链接
+                eprint(f"  复用 {pan.name} 已有分享 {prev['share_url']}")
+                continue
+            eprint(f"  创建 {pan.name} 分享链接 {rdir}")
             try:
-                share = kk.share(rdir, days=getattr(args, "days", 0),
-                                 passcode=getattr(args, "passcode", False))
-                state["share"] = share
-            except KuakeError as e:
-                errors.append(f"创建分享失败：{e}")
+                sh = pan.sharer.share(rdir, days=getattr(args, "days", 0),
+                                      passcode=getattr(args, "passcode", False))
+                sh.setdefault("provider", pan.name)
+                shares[pan.name] = sh
+            except Exception as e:
+                errors.append(f"[{pan.name}] 创建分享失败：{e}")
 
     save_state(state_path, state)
 
-    rep = build_report(repo, target, rdir, state, share, errors)
-    (work / "report.json").write_text(json.dumps(rep, ensure_ascii=False, indent=2), encoding="utf-8")
+    rep = build_report(repo, target, rdir, state, shares, errors)
+    (work / "report.json").write_text(json.dumps(rep, ensure_ascii=False, indent=2),
+                                      encoding="utf-8")
     (work / "report.md").write_text(report_markdown(rep), encoding="utf-8")
     rep["_work_dir"] = str(work)
     return rep
@@ -496,13 +661,17 @@ def summarize(reps: list[dict], as_json: bool) -> None:
         return
     print("\n" + "=" * 70)
     for r in reps:
-        s = r.get("share") or {}
+        shares = r.get("shares") or {}
         print(f"仓库      {r['repo']['full_name']}")
         print(f"版本      {r['tag']}")
         print(f"网盘目录  {r['remote_dir']}")
-        print(f"分享链接  {s.get('share_url') or '（未创建）'}")
-        if s.get("passcode"):
-            print(f"提取码    {s['passcode']}")
+        if shares:
+            for pan, s in shares.items():
+                print(f"分享      [{pan}] {s.get('share_url') or '（未创建）'}")
+                if s.get("passcode"):
+                    print(f"提取码    [{pan}] {s['passcode']}")
+        else:
+            print("分享      （未创建）")
         st = r["stats"]
         print(f"文件      {st['ok']}/{st['total']} 个 · {human(st['bytes'])}")
         if r["errors"]:
@@ -559,8 +728,11 @@ def add_upload_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--alist-url", default=None, help="AList 地址，默认 http://127.0.0.1:5244")
     p.add_argument("--alist-user", default=None, help="AList 用户名，默认 admin")
     p.add_argument("--alist-password", default=None, help="AList 密码（或读 ALIST_PASSWORD）")
+    p.add_argument("--pan", action="append", default=[],
+                   help="目标网盘，可多次。写法 quark / baidu / baidu:/baidu（名字:AList挂载路径）。"
+                        "默认读 GH2PAN_PANS，再没有就 quark")
     p.add_argument("--alist-mount", default="/quark",
-                   help="AList 里该网盘的挂载路径，默认 /quark")
+                   help="未用 --pan 指定挂载时的默认挂载路径")
     p.add_argument("--no-download", action="store_true",
                    help="只传本地已下好的文件，缺的不补下载（先出结果、稍后补全用）")
     p.add_argument("--refresh-share", action="store_true",
@@ -614,6 +786,23 @@ def cmd_doctor(args) -> int:
                             ("nickname", "nick_name", "name", "total_capacity", "use_capacity", "member_type")}
         except KuakeError as e:
             add("夸克登录态", False, f"Cookie 可能已过期：{e}")
+
+    try:
+        import baidupan
+        bp = baidupan.from_env()
+        if bp is None:
+            add("百度 Cookie", False,
+                "未配置：原生分享需要 BAIDU_COOKIE（上传另需 AList 的 refresh_token）")
+        else:
+            bp.login()
+            try:
+                cap = bp.whoami()
+            except Exception:
+                cap = f"uk={bp.uk}"
+            add("百度 Cookie", True, cap)
+            info["baidu"] = {"uk": bp.uk}
+    except Exception as e:
+        add("百度 Cookie", False, str(e)[:90])
 
     try:
         r = ghsource.api_get("/rate_limit", args.token)
@@ -744,20 +933,22 @@ def _run_common(args, do_download: bool, do_upload: bool, do_share: bool) -> int
                            filtered)
         return 0
 
-    kk = None
-    up = None
-    if do_upload:
-        up, backend_used = build_uploader(args)
-        if up is not None:
-            eprint(f"  上传通道：{backend_used}")
-    if do_share:
-        # 分享一律走网盘原生接口，AList 只负责传
-        kk = Kuake(args.kuake, cookie=args.cookie)
+    pans: list[Pan] = []
+    if do_upload or do_share:
+        pans = build_pans(args)
+        if not pans:
+            eprint("! 没有可用的网盘目标，只下载不上传")
+        else:
+            desc = "、".join(f"{p.name}({p.backend})" for p in pans)
+            eprint(f"  目标网盘：{desc}")
+            no_share = [p.name for p in pans if p.sharer is None]
+            if do_share and no_share:
+                eprint(f"  ! 这些网盘只能传不能分享：{', '.join(no_share)}")
 
     reps = []
     for t in targets:
-        rep = process_target(args, repo, t, kk, do_download, do_upload, do_share,
-                             filtered, up)
+        rep = process_target(args, repo, t, do_download, do_upload, do_share,
+                             filtered, pans)
         reps.append(rep)
 
     summarize(reps, args.json)
@@ -789,11 +980,15 @@ def cmd_status(args) -> int:
         except Exception:
             continue
         items = s.get("items") or {}
-        ok = sum(1 for v in items.values() if v.get("status") in ("uploaded", "skipped"))
-        share = (s.get("share") or {}).get("share_url") or "—"
+        ok = sum(1 for v in items.values()
+                 if v.get("status") in ("uploaded", "skipped", "partial"))
+        shares = s.get("shares") or {}
+        if not shares and s.get("share"):
+            shares = {"quark": s["share"]}
         rows.append({
             "repo": s.get("repo", "?"), "tag": s.get("tag", "?"),
-            "items": f"{ok}/{len(items)}", "share": share,
+            "items": f"{ok}/{len(items)}",
+            "shares": {k: (v or {}).get("share_url") or "—" for k, v in shares.items()},
             "updated": s.get("updated_at", "")[:19],
         })
     if args.json:
@@ -804,7 +999,11 @@ def cmd_status(args) -> int:
         return 0
     print(f"{'仓库':<38} {'版本':<14} {'文件':<8} {'更新时间':<20} 分享链接")
     for r in rows:
-        print(f"{r['repo']:<38} {r['tag']:<14} {r['items']:<8} {r['updated']:<20} {r['share']}")
+        sh = r["shares"]
+        first = "  ".join(f"[{k}] {v}" for k, v in sh.items()) or "—"
+        print(f"{r['repo']:<38} {r['tag']:<14} {r['items']:<8} {r['updated']:<20} {first}")
+        for k, v in list(sh.items())[1:]:
+            print(f"{'':<38} {'':<14} {'':<8} {'':<20} [{k}] {v}")
     return 0
 
 

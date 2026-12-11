@@ -81,6 +81,20 @@ def normalize_root(root: str) -> str:
     return "/" + r if r else ""
 
 
+def link_with_pwd(url: str, pwd: str | None) -> str:
+    """把提取码拼进分享链接，让用户点开就自动填。
+
+    夸克 H5 会读 URL 上的 `pwd` 参数（share-h5 里 `jS("pwd")` 直接当 passcode 用），
+    百度官方分享文案本来就是 `?pwd=xxxx` 的形态，两边都吃得下。
+    """
+    if not url:
+        return ""
+    if not pwd or "pwd=" in url:
+        return url
+    sep = "&" if "?" in url else "?"
+    return f"{url}{sep}pwd={pwd}"
+
+
 def remote_dir(root: str, meta: dict, tag: str) -> str:
     root = normalize_root(root)
     return f"{root}/{meta['owner']}/{meta['name']}/{safe_seg(tag)}"
@@ -242,7 +256,8 @@ def report_markdown(rep: dict) -> str:
             exp = s.get("expires_at_formatted") or "永久"
             if exp.startswith("2100"):  # kuake 对永久分享返回 2100-01-01
                 exp = "永久"
-            lines.append(f"| {pan} 分享 | {s.get('share_url') or '未创建'} |")
+            link = s.get("share_url_pwd") or link_with_pwd(s.get("share_url"), s.get("passcode"))
+            lines.append(f"| {pan} 分享 | {link or '未创建'} |")
             lines.append(f"| {pan} 提取码 | {s.get('passcode') or '无'} |")
             lines.append(f"| {pan} 有效期 | {exp} |")
     else:
@@ -616,14 +631,18 @@ def process_target(args, repo: dict, target: dict,
                 continue
             if still_valid and not getattr(args, "refresh_share", False):
                 # 目录型分享是活的，新增文件自动可见；复用避免刷出一堆重复链接
-                eprint(f"  复用 {pan.name} 已有分享 {prev['share_url']}")
+                prev["share_url_pwd"] = link_with_pwd(prev.get("share_url"),
+                                                     prev.get("passcode"))
+                shares[pan.name] = prev
+                eprint(f"  复用 {pan.name} 已有分享 {prev['share_url_pwd'] or prev['share_url']}")
                 continue
             eprint(f"  创建 {pan.name} 分享链接 {rdir}")
             try:
                 sh = pan.sharer.share(rdir, days=getattr(args, "days", 0),
-                                      passcode=getattr(args, "passcode", False))
+                                      passcode=getattr(args, "passcode", True))
                 sh.setdefault("provider", pan.name)
                 sh["path"] = rdir
+                sh["share_url_pwd"] = link_with_pwd(sh.get("share_url"), sh.get("passcode"))
                 shares[pan.name] = sh
             except Exception as e:
                 errors.append(f"[{pan.name}] 创建分享失败：{e}")
@@ -650,7 +669,9 @@ def summarize(reps: list[dict], as_json: bool) -> None:
         print(f"网盘目录  {r['remote_dir']}")
         if shares:
             for pan, s in shares.items():
-                print(f"分享      [{pan}] {s.get('share_url') or '（未创建）'}")
+                link = s.get("share_url_pwd") or link_with_pwd(
+                    s.get("share_url"), s.get("passcode"))
+                print(f"分享      [{pan}] {link or '（未创建）'}")
                 if s.get("passcode"):
                     print(f"提取码    [{pan}] {s['passcode']}")
         else:
@@ -699,7 +720,10 @@ def add_source_args(p: argparse.ArgumentParser) -> None:
 
 def add_upload_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--days", type=int, default=0, help="分享有效期 0=永久(默认) 1/7/30")
-    p.add_argument("--passcode", action="store_true", help="分享需要提取码")
+    p.add_argument("--passcode", dest="passcode", action="store_true", default=True,
+                   help="分享带提取码并把码拼进链接（默认开）")
+    p.add_argument("--no-passcode", dest="passcode", action="store_false",
+                   help="不要提取码（百度仍会强制给一个）")
     p.add_argument("--kuake", default=None, help="kuake 可执行文件路径")
     p.add_argument("--cookie", default=None, help="夸克 Cookie（默认读 KUAKE_COOKIE 或 .env）")
     p.add_argument("--parallel", type=int, default=0, help="上传并行度 1-16（0=服务端决定）")
@@ -965,7 +989,9 @@ def cmd_status(args) -> int:
         rows.append({
             "repo": s.get("repo", "?"), "tag": s.get("tag", "?"),
             "items": f"{ok}/{len(items)}",
-            "shares": {k: (v or {}).get("share_url") or "—" for k, v in shares.items()},
+            "shares": {k: (v or {}).get("share_url_pwd")
+                       or link_with_pwd((v or {}).get("share_url"), (v or {}).get("passcode"))
+                       or "—" for k, v in shares.items()},
             "updated": s.get("updated_at", "")[:19],
         })
     if args.json:

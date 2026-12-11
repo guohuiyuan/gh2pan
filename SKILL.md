@@ -78,7 +78,8 @@ python <skill>/scripts/gh2pan.py run <owner/repo> [参数]
 | 全部版本都存 | `run owner/repo --release all` |
 | 要全量、不过滤 | `run owner/repo --all-assets` |
 | 连源码一起存 | `run owner/repo --include-source` |
-| 7 天有效 + 提取码 | `run owner/repo --days 7 --passcode` |
+| 7 天有效（默认永久） | `run owner/repo --days 7` |
+| 不要提取码 | `run owner/repo --no-passcode` |
 | 换网络后续跑 | `push owner/repo`（复用已下载文件） |
 | 只下载不上传 | `fetch owner/repo` |
 | 不想真跑 | `run owner/repo --dry-run` |
@@ -115,7 +116,7 @@ python <skill>/scripts/gh2pan.py run <owner/repo> [参数]
 | `--max-links N` / `--no-links` | README 直链最多补几个（默认 5） |
 | `--link URL` | 手动追加要归档的直链，可多次 |
 | `--remote-root` | 网盘根目录，默认 `/b站分享` |
-| `--days` / `--passcode` | 分享有效期（0=永久）/ 是否要提取码 |
+| `--days` / `--no-passcode` | 分享有效期（0=永久，默认）/ 关掉提取码（默认带码并把码拼进链接） |
 | `--max-file-mb N` | 单文件上限，超了跳过并记入失败项 |
 | `--on-conflict skip\|replace` | 远端同名文件：跳过，或旧文件改名 `.bak-时间戳`（默认） |
 | `--force` | 无视 state 里「已上传」的记录，强制重传 |
@@ -129,8 +130,8 @@ python <skill>/scripts/gh2pan.py run <owner/repo> [参数]
 3. **不谎报。** 失败项、跳过的超大文件、只记录未归档的链接，都要如实出现在报告和回复里。
 4. **先看体积再动手。** 大仓库先 `plan`，跟用户确认范围；`--release all` 容易一次拉几个 GB。
 5. **Cookie 过期就停下来问。** 不要反复重试登录态错误——那只会刷风控。
-6. **分享默认永久**，用户明确要有效期时才加 `--days`。
-7. **百度一定有提取码**，这是百度的规矩，不是 bug；码要一并交付。
+6. **分享默认永久、带提取码，码拼在链接里**（`?pwd=xxxx`，夸克和百度都认）。用户明确要有效期时才加 `--days`。
+7. **百度一定有提取码**，这是百度的规矩，不是 bug；`--no-passcode` 只是让它随机生成，码照样会拼进链接。
 
 ## 产出物长什么样
 

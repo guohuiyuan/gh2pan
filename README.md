@@ -58,8 +58,8 @@ python scripts/gh2pan.py run guohuiyuan/go-music-dl
 # 夸克 + 百度同时归档，各出各的链接
 python scripts/gh2pan.py run lmy414/ai-chan-sheets --pan quark --pan baidu
 
-# 指定版本、7 天有效、需要提取码
-python scripts/gh2pan.py run owner/repo --release tag:v1.2.3 --days 7 --passcode
+# 指定版本、7 天有效（默认就是永久 + 带提取码）
+python scripts/gh2pan.py run owner/repo --release tag:v1.2.3 --days 7
 
 # 只上传已下载的文件（换网络后续跑）
 python scripts/gh2pan.py push owner/repo
@@ -83,7 +83,7 @@ python scripts/gh2pan.py status
 `--accelerator doget\|none`（下载加速）、`--release latest\|all\|tag:X`、
 `--common`/`--all-assets`（常见产物，默认开）、`--no-readme`、`--asset-glob`、
 `--exclude-glob`、`--max-assets`、`--workers`、`--include-source`、`--max-links`、
-`--no-links`、`--link`、`--remote-root`、`--days`、`--passcode`、`--max-file-mb`、
+`--no-links`、`--link`、`--remote-root`、`--days`、`--no-passcode`、`--max-file-mb`、
 `--on-conflict skip\|replace`、`--force`、`--refresh-share`、`--json`。
 
 完整说明见 [references/workflow.md](references/workflow.md)。
@@ -99,7 +99,8 @@ python scripts/gh2pan.py status
 - **不删网盘文件**：冲突时默认把旧文件改名加 `.bak-时间戳`，绝不删除。本项目不调用任何删除接口。
 - **链接分三类**：能直接下载的文件才归档；网盘分享页、普通网页只写进 `_归档说明.md` 做索引——把打不开的链接伪装成"已存档"是欺骗。
 - **Cookie 只在本地**：只从环境变量 / `.env` / 命令行读，不写进日志、不写进报告、不进 Git。
-- **百度一定有提取码**：这是百度自己的规矩，`--passcode` 只是决定由我们指定还是它随机生成；两种情况的码都会写进报告。
+- **默认带提取码，且拼进链接**：`https://pan.quark.cn/s/xxxx?pwd=abcd`、`https://pan.baidu.com/s/yyyy?pwd=abcd`，点开自动填。夸克的 H5 会读 `pwd` 参数（share-h5 里直接当 passcode 用），百度本来就是这形态。
+- **百度一定有提取码**：这是百度自己的规矩，`--no-passcode` 只是让它随机生成，不是没有。
 
 ## 许可证
 

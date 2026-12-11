@@ -99,7 +99,7 @@ downloaded → uploaded
 | 参数 | 值 |
 |---|---|
 | `--days` | `0`=永久（默认），`1`/`7`/`30` |
-| `--passcode` | 加了就用我们生成的 4 位码；不加则由网盘自己生成（百度一定有） |
+| `--no-passcode` | 默认带码；加这个才不要（百度仍会随机给一个） |
 
 结果里的 `passcode` 要一并告诉用户。
 
@@ -123,8 +123,10 @@ downloaded → uploaded
       "tag": "v1.1.9",
       "remote_dir": "/b站分享/owner/repo/v1.1.9",
       "shares": {
-        "quark": {"share_url": "https://pan.quark.cn/s/xxx", "passcode": null},
-        "baidu": {"share_url": "https://pan.baidu.com/s/1yyy", "passcode": "7134"}
+        "quark": {"share_url": "https://pan.quark.cn/s/xxx", "passcode": "1oXX",
+                   "share_url_pwd": "https://pan.quark.cn/s/xxx?pwd=1oXX"},
+        "baidu": {"share_url": "https://pan.baidu.com/s/1yyy", "passcode": "os5l",
+                   "share_url_pwd": "https://pan.baidu.com/s/1yyy?pwd=os5l"}
       },
       "items": [{"name": "...", "size": 123, "status": "uploaded", "remote_path": "..."}],
       "stats": {"total": 6, "ok": 6, "failed": 0, "bytes": 70464307},

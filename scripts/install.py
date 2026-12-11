@@ -190,6 +190,17 @@ def main() -> int:
                                 ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         print(f"skill 已安装到 {dst}")
 
+        # skill 目录里不带 .env（凭证不进代码仓），复制一份到用户级 ~/.gh2pan/.env，
+        # 这样无论从哪个工作目录调用都能读到 Cookie
+        src_env, dst_env = ROOT / ".env", HOME / ".env"
+        if src_env.is_file():
+            if dst_env.is_file():
+                print(f"已有 {dst_env}，未覆盖（要更新请手动同步）")
+            else:
+                HOME.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_env, dst_env)
+                print(f"凭证已同步到 {dst_env}")
+
     print(f"\n下一步：在项目根目录放 .env（复制 .env.example 并填 "
           f"KUAKE_COOKIE / BAIDU_COOKIE），然后运行 `python scripts/gh2pan.py doctor`")
     return rc

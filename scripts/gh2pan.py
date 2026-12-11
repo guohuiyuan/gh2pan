@@ -848,21 +848,29 @@ def cmd_doctor(args) -> int:
 
 
 def load_dotenv(path: Path | None = None) -> None:
-    """把项目根目录 .env 注入环境变量（不覆盖已有值）。
+    """把 .env 注入环境变量（不覆盖已有值）。
+
+    先看项目根目录，再看 `~/.gh2pan/.env`——skill 被复制到
+    `~/.workbuddy/skills/gh2pan` 之后，凭证就靠后者带过去，
+    否则换个工作目录跑就找不到 Cookie。
 
     Cookie 这类东西只走环境，不进代码、不进日志。
     """
-    env = path or (Path(__file__).resolve().parent.parent / ".env")
-    if not env.is_file():
-        return
-    for line in env.read_text(encoding="utf-8", errors="replace").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
+    if path is not None:
+        cands = [Path(path)]
+    else:
+        cands = [Path(__file__).resolve().parent.parent / ".env", HOME / ".env"]
+    for env in cands:
+        if not env.is_file():
             continue
-        k, v = line.split("=", 1)
-        k, v = k.strip(), v.strip().strip("'\"")
-        if k and k not in os.environ:
-            os.environ[k] = v
+        for line in env.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k, v = k.strip(), v.strip().strip("'\"")
+            if k and k not in os.environ:
+                os.environ[k] = v
 
 
 def _dotenv_cookie() -> str:

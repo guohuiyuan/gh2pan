@@ -12,10 +12,12 @@ description: |
 
 # gh2pan · GitHub → 夸克 / 百度网盘
 
-给一个仓库地址，产出**网盘目录 + 分享链接 + 归档报告**。
+给一个仓库地址，产出**网盘目录 + 两条分享链接（夸克一条、百度一条，默认永久带码）+ 归档报告**。
+
+每个仓库在网盘里独占一个目录 `/b站分享/{owner}/{repo}/{tag}/`，一期一个目录、两条链接，互不干扰。
 
 ```
-发现(Release/源码/直链) ─▶ 下载(断点续传) ─▶ 上传 /b站分享/owner/repo/tag ─▶ 各家原生分享链接
+发现(Release/源码/直链) ─▶ 下载(doget 加速+续传) ─▶ 上传 /b站分享/owner/repo/tag ─▶ 夸克+百度各一条原生链接
 ```
 
 脚本在 `<skill>/scripts/`，Python 3.8+，只用标准库。上传/分享**不自己造轮子**：
@@ -57,8 +59,10 @@ python <skill>/scripts/gh2pan.py plan <owner/repo> [--asset-glob "*windows*"]
 > 每个归档目录都会放一份**原仓库 README 原文**（`README.md`，37 KB 那种），下载的人不用回 GitHub 才知道怎么装。
 > 不要它用 `--no-readme`。
 
-> 没有 Release 的仓库会退化为源码 zip。这种包走 codeload 动态打包，**没有 Content-Length、也不支持 Range 断点续传**，
-> `plan` 里的体积是用 Git tree 统计出来的量级（略小于 zip 实际大小）。看到"1.5 GB"就别闷头下——先问用户。
+> **先判断资源在哪**：有 Release 就取资产；一个 Release 都没有（只有代码）就归档默认分支源码 zip。
+> 源码包走 `github.com/.../archive/...`，**没有 Content-Length、不支持 Range**，体积是 Git tree 统计出来的量级
+> （压缩前字节数，实际 zip 通常小一截，比如 43.7 MB 估 → 30.4 MB 实）。看到"1.5 GB"就别闷头下——先问用户。
+> 源码包**不按估算值校验大小**，否则会一直报「大小不符」重试到死。
 
 **2. 再 run，一次跑完**
 
@@ -70,7 +74,7 @@ python <skill>/scripts/gh2pan.py run <owner/repo> [参数]
 
 | 场景 | 命令 |
 |---|---|
-| 默认（常见产物 + README，只传夸克） | `run owner/repo` |
+| 默认（常见产物 + README，**夸克+百度各一条链接**） | `run owner/repo` |
 | 只传夸克 | `run owner/repo --pan quark` |
 | 只传百度 | `run owner/repo --pan baidu` |
 | 只要 Windows 包 | `run owner/repo --asset-glob "*windows*"` |

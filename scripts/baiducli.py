@@ -35,6 +35,8 @@ _SID_RE = re.compile(r"share\s*ID[:：]\s*(\d+)", re.I)
 _LS_SEP = re.compile(r"\s{2,}")
 _SIZE_UNITS = {"B": 1, "KB": 1024, "MB": 1024 ** 2, "GB": 1024 ** 3,
                "TB": 1024 ** 4, "PB": 1024 ** 5}
+# `meta` 输出里的精确大小：  文件大小          1534370092, 1.428994GB
+_META_SIZE_RE = re.compile(r"文件大小\s+(\d+)")
 
 
 class BaiduError(RuntimeError):
@@ -211,6 +213,17 @@ class BaiduPCS:
             if row:
                 out[row[0]] = row[1]
         return out
+
+    def size_of(self, remote_path: str) -> int | None:
+        """取远端文件的精确字节数。
+
+        `ls -l` 的大小列是四舍五入的展示值（1.4 GB、1.03 MB 这种），拿来跟本地
+        字节数比对必然「不相等」，会被误判成同名冲突而去改备份、重传一遍。
+        真要判等就走 `meta`，它给的是精确值：`文件大小  1534370092, 1.428994GB`。
+        """
+        t = self._run(["meta", remote_path], timeout=90, allow_fail=True)
+        m = _META_SIZE_RE.search(t)
+        return int(m.group(1)) if m else None
 
     def ensure_dir(self, remote_path: str) -> None:
         """逐级创建远端目录（幂等；已存在不算错）。"""

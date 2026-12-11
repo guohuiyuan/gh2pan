@@ -487,6 +487,20 @@ def _upload_to_pan(args, pan, work: Path, rdir: str, target: dict, state: dict,
         size = local.stat().st_size
         exist = remote.get(it["name"])
 
+        # 有些客户端的 ls 给的是四舍五入的展示值（百度「1.4 GB」），直接跟本地
+        # 字节数比必然不等，会被误判成同名冲突：旧文件被改成 .bak、再重传一份。
+        # 所以大小对不上时，能用 meta 复核的就复核一次。
+        if exist is not None and exist != -1 and exist != size:
+            exact_size = getattr(pan.uploader, "size_of", None)
+            if callable(exact_size):
+                try:
+                    real = exact_size(f"{rdir}/{it['name']}")
+                except Exception:
+                    real = None
+                if real is not None:
+                    exist = real
+                    remote[it["name"]] = real
+
         if exist is not None and exist != -1 and (exist == size or on_conflict == "skip"):
             prec.update({"status": "skipped", "path": f"{rdir}/{it['name']}"})
             continue

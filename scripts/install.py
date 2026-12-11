@@ -140,8 +140,13 @@ def install_baidu(version: str | None, force: bool, osname: str, arch: str,
     import subprocess
     try:
         out = subprocess.run([str(exe), "help"], capture_output=True, timeout=30)
-        first = out.stdout.decode("utf-8", "replace").strip().splitlines()
-        print(f"BaiduPCS-Go 已装好：{exe}（{next((l.strip() for l in first if 'VERSION' in l), '')}）")
+        lines = [l.strip() for l in out.stdout.decode("utf-8", "replace").splitlines()]
+        ver = ""
+        for i, l in enumerate(lines):
+            if l.startswith("VERSION"):
+                ver = next((x for x in lines[i + 1:] if x), "")
+                break
+        print(f"BaiduPCS-Go 已装好：{exe}（{ver}）")
     except Exception as e:
         print(f"! 无法执行 {exe}：{e}", file=sys.stderr)
         return 1

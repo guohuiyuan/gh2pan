@@ -26,11 +26,36 @@ python scripts/install.py --version v1.6.0
 
 ## 2. Cookie 失效
 
-`doctor` 里 `[✗] 夸克登录态: Cookie 可能已过期`。
+`doctor` 里 `[✗] 夸克登录态: Cookie 可能已过期` 或 `[✗] 百度登录态: Cookie 可能已过期`。
 
-- 重新取 Cookie（见 `auth.md`），覆盖 `.env` 的 `KUAKE_COOKIE`。
-- 别用 `__puus` 单值凑：上传/分享需要完整 Cookie 段。
+- 重新取 Cookie（见 `auth.md`），覆盖 `.env` 的 `KUAKE_COOKIE` / `BAIDU_COOKIE`。
+- 夸克别用 `__puus` 单值凑：上传/分享需要完整 Cookie 段。
+- 百度必须同时有 `BDUSS` 和 `STOKEN`；`who` 里 `uid: 0` 就是没登上。
 - 频繁失效 → 换 `kuake auth save` 持久化，或确认没在别处重复登录。
+
+## 2b. 找不到 BaiduPCS-Go 可执行文件
+
+```
+BaiduError: 找不到 BaiduPCS-Go 可执行文件。
+```
+
+按顺序找：`--baidupcs` 参数 → `BAIDUPCS_BIN` → `<项目>/tools/BaiduPCS-Go[.exe]`
+→ `<项目>/tools/BaiduPCS-Go*/BaiduPCS-Go[.exe]` → `~/.gh2pan/bin/` → `PATH`。
+
+从 <https://github.com/qjfoidnh/BaiduPCS-Go/releases> 下 `BaiduPCS-Go-v4.0.2-windows-x64.zip`，
+解压到 `<项目>/tools/`（目录名带版本号也没关系，会自动找到）。
+
+## 2c. 百度上传/分享报错
+
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| `上传未见成功提示` | 目标目录不存在，或文件被风控拦 | 先 `ensure_dir`；换个文件名/目录重试 |
+| `没解析出分享链接` | 分享被拒（大文件、敏感内容、当日上限） | 看 `raw` 字段里的原文，必要时人工在网页端建 |
+| 分享链接没有 `?pwd=` | 百度某些账号建分享不带码 | 用 `share list` 里的「提取密码」列 |
+| 上传很慢（几百 KB/s） | 非会员被限速 | 正常，百度对第三方客户端一律限速 |
+
+`ls -l` 是文本表格，`baiducli.list_dir()` 按列宽解析。如果某行名字里有连续两个空格，
+这一行会被丢掉——表现是「远端已存在」判断失效、重跑会重传一次。不会丢数据。
 
 ## 3. GitHub API 配额用尽
 

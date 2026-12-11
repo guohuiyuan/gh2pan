@@ -6,44 +6,45 @@
 
 1. **发现**——优先取 Release 资产（默认只留常见平台/架构）；没有 Release 就归档默认分支源码 zip；README 原文和里面的直链文件也一并抓取。
 2. **下载**——多连接分段 + 断点续传 + 失败重试，默认走 GitHub 加速通道。
-3. **上传**——经 [AList](https://github.com/AlistGo/alist) 转发到挂载的网盘，一个通道可同时挂夸克、百度等多个盘。
-4. **分享**——调用**网盘自己的**接口生成原生链接（`pan.quark.cn/s/xxx`），不是 AList 的 `/s/` 页。
+3. **上传**——夸克走 [kuake_cli](https://github.com/zhangjingwei/kuake_cli)，百度走 [BaiduPCS-Go](https://github.com/qjfoidnh/BaiduPCS-Go) v4.0.2。
+4. **分享**——调用网盘自己的接口生成原生链接（`pan.quark.cn/s/xxx` / `pan.baidu.com/s/xxx`）。
 
 ```
-GitHub repo ──▶ 发现 ──▶ 下载(加速/分段) ──▶ AList ──▶ 夸克 / 百度 / …
-                                                          │
-                                                  各网盘原生分享链接 + report.md
+GitHub repo ─▶ 发现 ─▶ 下载(加速/分段) ─▶ kuake_cli ──▶ 夸克原生分享
+                                    └──▶ BaiduPCS-Go ─▶ 百度原生分享
 ```
 
-> 为什么不直接用 AList 的分享功能：AList 的 `shareURL()` 返回的是 `{你的AList地址}/s/{id}`，
-> 依赖你自己的机器一直在线。要能长期发给别人的 `pan.quark.cn` / `pan.baidu.com` 链接，
-> 必须走各家原生接口——所以本项目是「AList 管上传、各家管分享」。
+> **为什么不用 AList 中转**：AList 的 `shareURL()` 返回的是 `{你的AList地址}/s/{id}`
+> （见 `server/handles/share.go`），依赖你自己的机器一直在线；它的 Driver 接口里
+> 也根本没有 Share 方法。要能长期发给别人的原生链接，就得让各家客户端自己去传、去分享。
+> 所以 v2.0 起彻底移除了 AList 通道。
 
 ## 安装
 
 ```bash
 git clone https://github.com/guohuiyuan/gh2pan.git
 cd gh2pan
-python scripts/install.py            # 下载当前平台的 kuake（夸克分享用）
-cp .env.example .env                 # 填 KUAKE_COOKIE，以及 AList 账号（见 references/auth.md）
+python scripts/install.py            # 下载当前平台的 kuake
+cp .env.example .env                 # 填 KUAKE_COOKIE / BAIDU_COOKIE（见 references/auth.md）
 ```
 
-**装 AList**（上传通道）：
+**装 BaiduPCS-Go**（要传百度才需要）：
 
 ```bash
 cd tools
-# 从 https://github.com/AlistGo/alist/releases 下 alist-windows-amd64.zip 解压到这里
-./alist.exe admin set 你的密码
-./alist.exe server                   # 默认 http://127.0.0.1:5244
+# 从 https://github.com/qjfoidnh/BaiduPCS-Go/releases 下
+# BaiduPCS-Go-v4.0.2-windows-x64.zip 解压到这里，得到
+#   tools/BaiduPCS-Go-v4.0.2-windows-x64/BaiduPCS-Go.exe
 ```
 
-启动后在 AList 网页里「管理 → 存储 → 添加」把夸克/百度挂上去，挂载路径要和 `--alist-mount` 对上（默认 `/quark`）。
+不用手动 `login`——gh2pan 每次跑都会用 `.env` 里的 `BAIDU_COOKIE` 自动登录，
+登录态存在 `~/.gh2pan/baidupcs/`，跟你本机其它百度账号互不干扰。
 
 ```bash
-python scripts/gh2pan.py doctor      # 自检（含 AList 连通性）
+python scripts/gh2pan.py doctor      # 自检：Python / kuake / BaiduPCS-Go / 两个 Cookie / GitHub API
 ```
 
-要求：Python 3.8+，一个 AList 实例，至少一个网盘账号。`install.py --skill` 会把 skill 复制进 `~/.workbuddy/skills/gh2pan`。
+要求：Python 3.8+，至少一个网盘账号。`install.py --skill` 会把 skill 复制进 `~/.workbuddy/skills/gh2pan`。
 
 ## 快速开始
 
@@ -53,6 +54,9 @@ python scripts/gh2pan.py plan guohuiyuan/go-music-dl
 
 # 全流程：下载 → 上传 → 分享（默认只归档常见产物 + 仓库 README）
 python scripts/gh2pan.py run guohuiyuan/go-music-dl
+
+# 夸克 + 百度同时归档，各出各的链接
+python scripts/gh2pan.py run lmy414/ai-chan-sheets --pan quark --pan baidu
 
 # 指定版本、7 天有效、需要提取码
 python scripts/gh2pan.py run owner/repo --release tag:v1.2.3 --days 7 --passcode
@@ -68,33 +72,41 @@ python scripts/gh2pan.py status
 
 | 命令 | 作用 |
 |---|---|
-| `doctor` | 检查 Python / kuake / Cookie / GitHub API |
+| `doctor` | 检查 Python / kuake / BaiduPCS-Go / Cookie / GitHub API |
 | `plan <repo>` | 只发现并打印清单（含体积合计；源码包体积由 Git tree 统计估算） |
 | `fetch <repo>` | 只下载到本地缓存 |
 | `push <repo>` | 只上传 + 分享（复用已下载文件） |
 | `run <repo>` | 全流程 |
 | `status` | 本地归档进度与分享链接 |
 
-常用参数：`--backend alist\|kuake`（上传通道）、`--accelerator doget\|none`（下载加速）、`--alist-mount`、`--release latest\|all\|tag:X`、`--common`/`--all-assets`（常见产物，默认开）、`--no-readme`、`--asset-glob`、`--exclude-glob`、`--max-assets`、`--workers`、`--include-source`、`--max-links`、`--no-links`、`--link`、`--remote-root`、`--days`、`--passcode`、`--max-file-mb`、`--on-conflict skip\|replace`、`--dry-run`、`--json`。
+常用参数：`--pan quark\|baidu`（可多次，默认读 `GH2PAN_PANS`，再没有就 quark）、
+`--accelerator doget\|none`（下载加速）、`--release latest\|all\|tag:X`、
+`--common`/`--all-assets`（常见产物，默认开）、`--no-readme`、`--asset-glob`、
+`--exclude-glob`、`--max-assets`、`--workers`、`--include-source`、`--max-links`、
+`--no-links`、`--link`、`--remote-root`、`--days`、`--passcode`、`--max-file-mb`、
+`--on-conflict skip\|replace`、`--force`、`--refresh-share`、`--json`。
 
 完整说明见 [references/workflow.md](references/workflow.md)。
 
 ## 产物
 
-- 网盘：`/GitHub/{owner}/{repo}/{tag}/` 下是资产 + 一份 `_归档说明.md`（含原仓库、许可证、文件清单、README 链接索引）。
+- 网盘：`/b站分享/{owner}/{repo}/{tag}/` 下是资产 + 一份 `_归档说明.md`（含原仓库、许可证、文件清单、README 链接索引）。
 - 本地：`~/.gh2pan/cache/{owner}__{repo}/{tag}/` 下有 `report.json`、`report.md`、`state.json`（可断点续跑）。
 
 ## 设计取舍
 
-- **只做增量**：已下载且大小一致的文件不再下载；网盘上同名同大小的文件不再上传。
+- **只做增量**：已下载且大小一致的文件不再下载；`state.json` 里记着哪个网盘传过，就不重复传（`--force` 可强传）。
 - **不删网盘文件**：冲突时默认把旧文件改名加 `.bak-时间戳`，绝不删除。本项目不调用任何删除接口。
 - **链接分三类**：能直接下载的文件才归档；网盘分享页、普通网页只写进 `_归档说明.md` 做索引——把打不开的链接伪装成"已存档"是欺骗。
-- **Cookie 只在本地**：只从环境变量 / `.env` / `--cookie` 读，不写进日志、不写进报告、不进 Git。
+- **Cookie 只在本地**：只从环境变量 / `.env` / 命令行读，不写进日志、不写进报告、不进 Git。
+- **百度一定有提取码**：这是百度自己的规矩，`--passcode` 只是决定由我们指定还是它随机生成；两种情况的码都会写进报告。
 
 ## 许可证
 
-[AGPL-3.0](LICENSE)。依赖的 [kuake_cli](https://github.com/zhangjingwei/kuake_cli) 同样是 AGPL-3.0。
+[AGPL-3.0](LICENSE)。依赖的 [kuake_cli](https://github.com/zhangjingwei/kuake_cli) 同为 AGPL-3.0，
+[BaiduPCS-Go](https://github.com/qjfoidnh/BaiduPCS-Go) 为 Apache-2.0。
 
 ## 免责
 
-非官方工具，与夸克网盘、GitHub 均无关联。Cookie 等同于账号登录态，请自行保管；批量上传请遵守平台条款，风险自负。
+非官方工具，与夸克网盘、百度网盘、GitHub 均无关联。Cookie 等同于账号登录态，请自行保管；
+批量上传请遵守平台条款，风险自负。

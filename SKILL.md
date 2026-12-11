@@ -1,22 +1,25 @@
 ---
 name: gh2pan
 description: |
-  把一个 GitHub 仓库的产物归档进夸克网盘并生成分享链接。优先取 Release 资产（可按平台/文件名过滤），
-  没有 Release 就归档默认分支源码 zip，README 里的直链文件一并抓取；网盘按 /GitHub/{owner}/{repo}/{tag}/
-  组织，上传后创建分享链接（默认永久、无提取码），产出 JSON + Markdown 报告。
-  上传与分享由 kuake_cli（Go，AGPL-3.0，Windows 原生可用）执行，凭证走 KUAKE_COOKIE / .env。
-  触发词：GitHub 存网盘、把仓库放夸克、Release 备份到夸克、生成夸克分享链接、归档 GitHub 项目、gh2pan。
+  把一个 GitHub 仓库的产物归档进网盘（夸克 / 百度，可同时）并生成各家原生分享链接。
+  优先取 Release 资产（可按平台/文件名过滤），没有 Release 就归档默认分支源码 zip，
+  README 里的直链文件一并抓取；网盘按 /b站分享/{owner}/{repo}/{tag}/ 组织，
+  上传后创建分享链接（默认永久），产出 JSON + Markdown 报告。
+  执行层用现成客户端：夸克走 kuake_cli（AGPL-3.0），百度走 BaiduPCS-Go v4.0.2（Apache-2.0），
+  凭证走 KUAKE_COOKIE / BAIDU_COOKIE / .env，Windows 原生可用。
+  触发词：GitHub 存网盘、把仓库放夸克、把仓库放百度、Release 备份到网盘、生成网盘分享链接、归档 GitHub 项目、gh2pan。
 ---
 
-# gh2pan · GitHub → 夸克网盘
+# gh2pan · GitHub → 夸克 / 百度网盘
 
 给一个仓库地址，产出**网盘目录 + 分享链接 + 归档报告**。
 
 ```
-发现(Release/源码/直链) ──▶ 下载(断点续传) ──▶ 上传 /GitHub/owner/repo/tag ──▶ 分享链接
+发现(Release/源码/直链) ─▶ 下载(断点续传) ─▶ 上传 /b站分享/owner/repo/tag ─▶ 各家原生分享链接
 ```
 
-脚本在 `<skill>/scripts/`，Python 3.8+，只用标准库；上传/分享调 `kuake` 二进制（`scripts/install.py` 自动装）。
+脚本在 `<skill>/scripts/`，Python 3.8+，只用标准库。上传/分享**不自己造轮子**：
+夸克调 `kuake` 二进制（`scripts/install.py` 自动装），百度调 `BaiduPCS-Go` v4.0.2。
 
 ## 动手前：先自检
 
@@ -25,8 +28,11 @@ python <skill>/scripts/gh2pan.py doctor
 ```
 
 - `kuake 可执行文件` ✗ → 跑 `python <skill>/scripts/install.py`
+- `BaiduPCS-Go 可执行文件` ✗ → 从 <https://github.com/qjfoidnh/BaiduPCS-Go/releases> 下
+  `BaiduPCS-Go-v4.0.2-windows-x64.zip` 解压到 `<项目>/tools/`
 - `夸克 Cookie` ✗ → 按 `references/auth.md` 取 Cookie 写进项目根目录 `.env`
-- `夸克登录态` ✗ 且提示过期 → Cookie 失效，重新取
+- `夸克登录态` / `百度登录态` ✗ 且提示过期 → Cookie 失效，重新取
+- 只用一个网盘时，另一个 ✗ 不影响
 
 ## 标准流程（三步，别跳）
 
@@ -64,7 +70,9 @@ python <skill>/scripts/gh2pan.py run <owner/repo> [参数]
 
 | 场景 | 命令 |
 |---|---|
-| 默认（常见产物 + README） | `run owner/repo` |
+| 默认（常见产物 + README，只传夸克） | `run owner/repo` |
+| 夸克 + 百度同时归档 | `run owner/repo --pan quark --pan baidu` |
+| 只传百度 | `run owner/repo --pan baidu` |
 | 只要 Windows 包 | `run owner/repo --asset-glob "*windows*"` |
 | 指定历史版本 | `run owner/repo --release tag:v1.1.8` |
 | 全部版本都存 | `run owner/repo --release all` |
@@ -82,19 +90,22 @@ python <skill>/scripts/gh2pan.py run <owner/repo> [参数]
 ```
 仓库      guohuiyuan/go-music-dl
 版本      v1.1.9
-网盘目录  /GitHub/guohuiyuan/go-music-dl/v1.1.9
-分享链接  https://pan.quark.cn/s/xxxxxxxx
+网盘目录  /b站分享/guohuiyuan/go-music-dl/v1.1.9
+分享      [quark] https://pan.quark.cn/s/xxxxxxxx
+分享      [baidu] https://pan.baidu.com/s/1yyyyyyyy
+提取码    [baidu] 7134
 文件      6/6 个 · 67.2 MB
 报告      ~/.gh2pan/cache/guohuiyuan__go-music-dl/v1.1.9/report.md
 ```
 
-回复用户时必须包含：**分享链接**（有提取码就连提取码）、**网盘目录**、**文件数与体积**、**失败项（如果有）**。
+回复用户时必须包含：**每个网盘的分享链接**（有提取码就连提取码）、**网盘目录**、**文件数与体积**、**失败项（如果有）**。
 需要机读结果加 `--json`。
 
 ## 参数速查
 
 | 参数 | 说明 |
 |---|---|
+| `--pan quark\|baidu` | 目标网盘，可多次；默认读 `GH2PAN_PANS`，再没有就 quark |
 | `--release latest\|all\|tag:X` | 默认 `latest`（含 pre-release 的仓库会退到列表第一条） |
 | `--asset-glob` / `--exclude-glob` | 按文件名 glob 过滤，可多次 |
 | `--common` / `--all-assets` | 只留常见产物（默认开）/ 全量归档 |
@@ -103,28 +114,30 @@ python <skill>/scripts/gh2pan.py run <owner/repo> [参数]
 | `--include-source` | 额外归档源码 zip |
 | `--max-links N` / `--no-links` | README 直链最多补几个（默认 5） |
 | `--link URL` | 手动追加要归档的直链，可多次 |
-| `--remote-root` | 网盘根目录，默认 `/GitHub` |
+| `--remote-root` | 网盘根目录，默认 `/b站分享` |
 | `--days` / `--passcode` | 分享有效期（0=永久）/ 是否要提取码 |
 | `--max-file-mb N` | 单文件上限，超了跳过并记入失败项 |
 | `--on-conflict skip\|replace` | 远端同名文件：跳过，或旧文件改名 `.bak-时间戳`（默认） |
+| `--force` | 无视 state 里「已上传」的记录，强制重传 |
 | `--refresh-share` | 强制新建分享链接（默认复用未过期的旧链接） |
 | `--dry-run` / `--json` | 只看计划 / 机读输出 |
 
 ## 铁律
 
-1. **不删网盘文件。** 本项目不调用任何删除接口；冲突只改名备份。用户要求删除时，让他自己到夸克 App 里操作。
+1. **不删网盘文件。** 本项目不调用任何删除接口；冲突只改名备份。用户要求删除时，让他自己到网盘 App 里操作。
 2. **不打印 Cookie。** 不写进日志、报告、命令行回显；`.env` 已在 `.gitignore` 里。
 3. **不谎报。** 失败项、跳过的超大文件、只记录未归档的链接，都要如实出现在报告和回复里。
 4. **先看体积再动手。** 大仓库先 `plan`，跟用户确认范围；`--release all` 容易一次拉几个 GB。
 5. **Cookie 过期就停下来问。** 不要反复重试登录态错误——那只会刷风控。
-6. **分享默认永久无码**，用户明确要有效期/提取码时才加参数。
+6. **分享默认永久**，用户明确要有效期时才加 `--days`。
+7. **百度一定有提取码**，这是百度的规矩，不是 bug；码要一并交付。
 
 ## 产出物长什么样
 
 网盘目录：
 
 ```
-/GitHub/guohuiyuan/go-music-dl/v1.1.9/
+/b站分享/guohuiyuan/go-music-dl/v1.1.9/
 ├── README.md                          ← 原仓库 README 原文，怎么装看这里
 ├── go-music-dl_checksums.txt
 ├── go-music-dl_windows_amd64.zip      ← CLI 版

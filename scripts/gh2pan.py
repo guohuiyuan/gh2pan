@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """gh2pan —— 把一个 GitHub 仓库的产物（Release 资产 / 源码归档 / README 直链）
-下载后存进夸克网盘，并生成分享链接。
+下载后存进网盘（夸克 / 百度），并生成各家原生分享链接。
+
+执行层全是现成轮子：夸克走 kuake_cli，百度走 BaiduPCS-Go v4.0.2。
 
 用法见 `python scripts/gh2pan.py --help` 或 SKILL.md。
 """
@@ -19,13 +21,17 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
+import baiducli  # noqa: E402
 import downloader  # noqa: E402
 import ghsource  # noqa: E402
 import kuakecli  # noqa: E402
+from baiducli import BaiduPCS  # noqa: E402
 from downloader import download, human  # noqa: E402
 from kuakecli import Kuake, KuakeError  # noqa: E402
 
-VERSION = "1.0.0"
+VERSION = "2.0.0"
+# 归档默认落在这个网盘顶层目录里，两个网盘同名，方便在 App 里一眼找到
+DEFAULT_ROOT = "/b站分享"
 HOME = Path(os.environ.get("GH2PAN_HOME") or (Path.home() / ".gh2pan"))
 PROJECT_ROOT = HERE.parent
 
@@ -57,8 +63,26 @@ def safe_seg(s: str) -> str:
     return re.sub(r"[^A-Za-z0-9._+-]", "_", s).strip("_") or "unknown"
 
 
+def normalize_root(root: str) -> str:
+    """把网盘根目录规整成 `/Foo/Bar`。
+
+    专门处理 Git Bash 的路径转换：命令行里写 `--remote-root /GitHubTest` 会被
+    MSYS 当成 Unix 路径，转成 `C:/.../PortableGit/GitHubTest` 再传进来。
+    这种值一眼能认出来（盘符开头），取最后一段还原成 `/GitHubTest` 并告警。
+    """
+    import re
+    r = (root or DEFAULT_ROOT).strip().replace("\\", "/")
+    if re.match(r"^[A-Za-z]:/", r):
+        tail = r.rstrip("/").rsplit("/", 1)[-1] or DEFAULT_ROOT.strip("/")
+        eprint(f"! --remote-root 被 Git Bash 转成了本地路径（{r}），"
+               f"按最后一段还原为 /{tail}；建议加 MSYS_NO_PATHCONV=1")
+        r = "/" + tail
+    r = r.strip("/")
+    return "/" + r if r else ""
+
+
 def remote_dir(root: str, meta: dict, tag: str) -> str:
-    root = "/" + root.strip("/") if root.strip("/") else ""
+    root = normalize_root(root)
     return f"{root}/{meta['owner']}/{meta['name']}/{safe_seg(tag)}"
 
 
@@ -255,34 +279,6 @@ def report_markdown(rep: dict) -> str:
 # --------------------------------------------------------------------------
 
 
-class AlistUploader:
-    """把 AList 包成与 Kuake 相同的上传接口，process_target 无感替换。
-
-    AList 只负责「传」：它把字节流转给挂载的网盘驱动（夸克/百度/…）。
-    分享仍是各网盘原生的事，所以 sharer 单独传。
-    """
-
-    def __init__(self, client, mount: str):
-        self.client = client
-        self.mount = "/" + mount.strip("/") if mount.strip("/") else ""
-
-    def _p(self, path: str) -> str:
-        return self.mount + (path if path.startswith("/") else "/" + path)
-
-    def ensure_dir(self, path: str) -> None:
-        self.client.ensure_dir(self._p(path))
-
-    def list_dir(self, path: str) -> dict:
-        raw = self.client.list_dir(self._p(path))
-        return {n: (v.get("size") or 0) for n, v in raw.items() if not v.get("is_dir")}
-
-    def upload(self, local, remote_path: str, parallel: int = 0) -> None:
-        self.client.upload(local, self._p(remote_path))
-
-    def share(self, *a, **kw):
-        raise KuakeError("AList 不提供网盘原生分享链接")
-
-
 _ACCEL_CACHE: dict[str, object] = {}
 
 
@@ -300,55 +296,42 @@ def _accel(args):
 
 
 class Pan:
-    """一个目标网盘：上传器 + AList 挂载路径 + 原生分享器。
+    """一个目标网盘：上传器 + 原生分享器。
 
-    上传与分享是两条独立的路：
-      - 上传走 AList（一个 /api/fs/put 覆盖所有挂载的网盘）
-      - 分享走各家自己的接口（夸克 kuake_cli / 百度 baidupan.py）
-    因为 AList 的 /s/ 链接是它自己的页面，机器一关就废，不能当成品链接。
+    上传和分享都走同一家的原生客户端，不经过任何中转层：
+      - 夸克：kuake_cli（kuake upload / kuake share）
+      - 百度：BaiduPCS-Go v4.0.2（upload / share set）
     """
 
-    def __init__(self, name: str, uploader, mount: str = "",
-                 sharer=None, backend: str = "alist"):
+    def __init__(self, name: str, uploader, sharer=None, backend: str = ""):
         self.name = name
         self.uploader = uploader
-        self.mount = mount
         self.sharer = sharer
-        self.backend = backend
+        self.backend = backend or name
 
     def __repr__(self) -> str:
-        return f"<Pan {self.name} backend={self.backend} mount={self.mount or '-'}>"
+        return f"<Pan {self.name} backend={self.backend}>"
 
-
-DEFAULT_MOUNTS = {"quark": "/quark", "baidu": "/baidu", "aliyundrive": "/ali"}
 
 _SHARER_CACHE: dict[str, object] = {}
 
 
-def parse_pans(args) -> list[tuple[str, str]]:
-    """--pan → [(网盘名, AList 挂载路径)]。
+def parse_pans(args) -> list[str]:
+    """--pan → 网盘名列表（去重、保序）。
 
-    写法：`--pan quark`、`--pan baidu:/baidu`、`--pan quark --pan baidu`。
+    写法：`--pan quark`、`--pan baidu`、`--pan quark --pan baidu`。
     没给就读 GH2PAN_PANS（逗号分隔），再没有就默认夸克。
     """
     raw = list(getattr(args, "pan", None) or [])
     if not raw:
         env = (os.environ.get("GH2PAN_PANS") or "").strip()
         raw = [x.strip() for x in env.split(",") if x.strip()] or ["quark"]
-    out = []
+    out: list[str] = []
     for spec in raw:
-        spec = spec.strip()
-        if ":" in spec:
-            name, _, mount = spec.partition(":")
-        else:
-            name = spec
-            # 只指定了一个网盘时，--alist-mount 就是它的挂载路径
-            if len(raw) == 1 and getattr(args, "alist_mount", None):
-                mount = args.alist_mount
-            else:
-                mount = DEFAULT_MOUNTS.get(spec.lower(), "/" + spec)
-        name = name.strip().lower()
-        out.append((name, (mount or "/" + name).strip()))
+        # 兼容旧写法 baidu:/baidu —— 冒号后面那截已经没意义了，丢掉
+        name = spec.strip().partition(":")[0].strip().lower()
+        if name and name not in out:
+            out.append(name)
     return out
 
 
@@ -361,12 +344,13 @@ def _make_sharer(name: str, args):
         if name == "quark":
             sharer = Kuake(args.kuake, cookie=args.cookie)
         elif name == "baidu":
-            import baidupan
-            sharer = baidupan.from_env()
-            if sharer is None:
+            bp = BaiduPCS.from_env(binary=getattr(args, "baidupcs", None),
+                                   cookie=getattr(args, "baidu_cookie", None))
+            if bp is None:
                 eprint("! 百度：没配 BAIDU_COOKIE，能上传但生成不了 pan.baidu.com 链接")
             else:
-                sharer.login()
+                bp.login()
+                sharer = bp
         else:
             eprint(f"! {name}：还没实现原生分享，只上传")
     except Exception as e:
@@ -378,36 +362,25 @@ def _make_sharer(name: str, args):
 
 def build_pans(args) -> list[Pan]:
     """造出一组目标网盘。不可用的跳过并告警，不让整条流水线崩。"""
-    backend = (getattr(args, "backend", None) or "alist").lower()
-    wanted = parse_pans(args)
-
-    al = None
-    if backend == "alist":
-        try:
-            from alist import Alist
-            al = Alist(base_url=getattr(args, "alist_url", None),
-                       username=getattr(args, "alist_user", None),
-                       password=getattr(args, "alist_password", None))
-            if not al.ping():
-                raise RuntimeError(f"AList 无响应（{al.base}）")
-            al.login()
-        except Exception as e:
-            eprint(f"! AList 不可用（{e}），退回 kuake 直传")
-            al = None
-
     pans: list[Pan] = []
-    for name, mount in wanted:
-        if al is not None:
-            uploader = AlistUploader(al, mount)
-            real_backend = "alist"
-        elif name == "quark":
-            uploader = Kuake(args.kuake, cookie=args.cookie)
-            real_backend = "kuake"
-        else:
-            eprint(f"! {name}：没有 AList 就传不了（直传只支持夸克），跳过")
+    for name in parse_pans(args):
+        try:
+            if name == "quark":
+                uploader = Kuake(args.kuake, cookie=args.cookie)
+            elif name == "baidu":
+                uploader = BaiduPCS.from_env(binary=getattr(args, "baidupcs", None),
+                                             cookie=getattr(args, "baidu_cookie", None))
+                if uploader is None:
+                    eprint("! 百度：没配 BAIDU_COOKIE，跳过")
+                    continue
+                uploader.login()
+            else:
+                eprint(f"! {name}：不支持的网盘（只支持 quark / baidu）")
+                continue
+        except Exception as e:
+            eprint(f"! {name} 初始化失败：{e}")
             continue
-        pans.append(Pan(name, uploader, mount if al is not None else "",
-                        _make_sharer(name, args), real_backend))
+        pans.append(Pan(name, uploader, _make_sharer(name, args), name))
     return pans
 
 
@@ -469,13 +442,21 @@ def _upload_to_pan(args, pan, work: Path, rdir: str, target: dict, state: dict,
     n_up = 0
     for it in pending:
         rec = state["items"][it["id"]]
+        prec = rec.setdefault("pans", {}).setdefault(pan.name, {})
+        # 这个网盘已经传过就别再传了——百度的 list_dir 是解析文本表格得来的，
+        # 靠它判断「远端已有」不够稳，本地 state 才是准的。
+        # 但必须核对远端路径：换了 --remote-root 之后旧记录不能算数。
+        want_path = f"{rdir}/{it['name']}"
+        if (prec.get("status") in ("uploaded", "skipped")
+                and prec.get("path") == want_path
+                and not getattr(args, "force", False)):
+            continue
         if not _need_download(args, it, rec, max_bytes, max_file_mb, errors):
             save_state(state_path, state)
             continue
         local = Path(rec["local"])
         size = local.stat().st_size
         exist = remote.get(it["name"])
-        prec = rec.setdefault("pans", {}).setdefault(pan.name, {})
 
         if exist is not None and exist != -1 and (exist == size or on_conflict == "skip"):
             prec.update({"status": "skipped", "path": f"{rdir}/{it['name']}"})
@@ -610,8 +591,7 @@ def process_target(args, repo: dict, target: dict,
 
     if do_upload and pans:
         for pan in pans:
-            eprint(f"  ── {pan.name}（{pan.backend}"
-                   f"{' ' + pan.mount if pan.mount else ''}）")
+            eprint(f"  ── {pan.name}（{pan.backend}）")
             _upload_to_pan(args, pan, work, rdir, target, state, state_path,
                            max_bytes, max_file_mb, on_conflict, parallel,
                            errors, filtered, repo)
@@ -627,8 +607,10 @@ def process_target(args, repo: dict, target: dict,
                 continue
             prev = shares.get(pan.name) or {}
             exp_ms = prev.get("expires_at") or 0
-            still_valid = bool(prev.get("share_url")) and (
-                not exp_ms or exp_ms > time.time() * 1000)
+            # 分享必须指向同一个网盘目录——换了 --remote-root 还复用旧链接就是张冠李戴
+            still_valid = (bool(prev.get("share_url"))
+                           and prev.get("path", rdir) == rdir
+                           and (not exp_ms or exp_ms > time.time() * 1000))
             if ok_cnt == 0:
                 errors.append(f"[{pan.name}] 没有成功上传的文件，跳过分享")
                 continue
@@ -641,6 +623,7 @@ def process_target(args, repo: dict, target: dict,
                 sh = pan.sharer.share(rdir, days=getattr(args, "days", 0),
                                       passcode=getattr(args, "passcode", False))
                 sh.setdefault("provider", pan.name)
+                sh["path"] = rdir
                 shares[pan.name] = sh
             except Exception as e:
                 errors.append(f"[{pan.name}] 创建分享失败：{e}")
@@ -707,7 +690,8 @@ def add_source_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--max-links", type=int, default=5, help="README 直链最多补几个（默认 5）")
     p.add_argument("--no-links", action="store_true", help="不解析 README 链接")
     p.add_argument("--link", action="append", default=[], help="手动追加要归档的直链，可多次")
-    p.add_argument("--remote-root", default="/GitHub", help="网盘根目录（默认 /GitHub）")
+    p.add_argument("--remote-root", default=DEFAULT_ROOT,
+                   help=f"网盘根目录（默认 {DEFAULT_ROOT}）")
     p.add_argument("--cache-dir", default=None, help="本地缓存目录")
     p.add_argument("--token", default=None, help="GitHub token（默认读 GITHUB_TOKEN）")
     p.add_argument("--json", action="store_true", help="输出机器可读 JSON")
@@ -723,16 +707,14 @@ def add_upload_args(p: argparse.ArgumentParser) -> None:
                    help="远端同名文件处理：replace（默认，旧文件改名 .bak）| skip")
     p.add_argument("--max-file-mb", type=int, default=0, help="单文件大小上限 MB（0=不限）")
     p.add_argument("--no-share", action="store_true", help="只上传，不创建分享链接")
-    p.add_argument("--backend", choices=["alist", "kuake"], default="alist",
-                   help="上传通道：alist（默认，可多网盘）| kuake（夸克直传）")
-    p.add_argument("--alist-url", default=None, help="AList 地址，默认 http://127.0.0.1:5244")
-    p.add_argument("--alist-user", default=None, help="AList 用户名，默认 admin")
-    p.add_argument("--alist-password", default=None, help="AList 密码（或读 ALIST_PASSWORD）")
     p.add_argument("--pan", action="append", default=[],
-                   help="目标网盘，可多次。写法 quark / baidu / baidu:/baidu（名字:AList挂载路径）。"
-                        "默认读 GH2PAN_PANS，再没有就 quark")
-    p.add_argument("--alist-mount", default="/quark",
-                   help="未用 --pan 指定挂载时的默认挂载路径")
+                   help="目标网盘，可多次：quark / baidu。默认读 GH2PAN_PANS，再没有就 quark")
+    p.add_argument("--baidupcs", default=None,
+                   help="BaiduPCS-Go 可执行文件路径（默认在 tools/ 里找）")
+    p.add_argument("--baidu-cookie", default=None,
+                   help="百度 Cookie（默认读 BAIDU_COOKIE 或 .env），需含 BDUSS、STOKEN")
+    p.add_argument("--force", action="store_true",
+                   help="无视 state 里「已上传」的记录，强制重传")
     p.add_argument("--no-download", action="store_true",
                    help="只传本地已下好的文件，缺的不补下载（先出结果、稍后补全用）")
     p.add_argument("--refresh-share", action="store_true",
@@ -760,17 +742,13 @@ def cmd_doctor(args) -> int:
         kk = None
 
     try:
-        from alist import Alist
-        al = Alist(base_url=getattr(args, "alist_url", None),
-                   username=getattr(args, "alist_user", None),
-                   password=getattr(args, "alist_password", None))
-        if not al.ping():
-            add("AList 上传通道", False, f"{al.base} 无响应（tools/alist.exe server 启动）")
-        else:
-            al.login()
-            add("AList 上传通道", True, f"{al.base}（挂载 {getattr(args, 'alist_mount', '/quark')}）")
+        bp = BaiduPCS(binary=getattr(args, "baidupcs", None))
+        ver = bp.version()
+        add("BaiduPCS-Go 可执行文件", True, f"{bp.binary}（{ver}）")
+        info["baidupcs"] = {"path": str(bp.binary), "version": ver}
     except Exception as e:
-        add("AList 上传通道", False, str(e)[:90])
+        add("BaiduPCS-Go 可执行文件", False, str(e)[:120])
+        bp = None
 
     cookie = args.cookie or os.environ.get("KUAKE_COOKIE") or _dotenv_cookie()
     add("夸克 Cookie", bool(cookie), "已配置" if cookie else
@@ -787,22 +765,21 @@ def cmd_doctor(args) -> int:
         except KuakeError as e:
             add("夸克登录态", False, f"Cookie 可能已过期：{e}")
 
-    try:
-        import baidupan
-        bp = baidupan.from_env()
-        if bp is None:
-            add("百度 Cookie", False,
-                "未配置：原生分享需要 BAIDU_COOKIE（上传另需 AList 的 refresh_token）")
-        else:
-            bp.login()
-            try:
-                cap = bp.whoami()
-            except Exception:
-                cap = f"uk={bp.uk}"
-            add("百度 Cookie", True, cap)
-            info["baidu"] = {"uk": bp.uk}
-    except Exception as e:
-        add("百度 Cookie", False, str(e)[:90])
+    bd_cookie = (getattr(args, "baidu_cookie", None)
+                 or os.environ.get("BAIDU_COOKIE") or "").strip()
+    add("百度 Cookie", bool(bd_cookie), "已配置" if bd_cookie else
+        "未配置：设 BAIDU_COOKIE（整段浏览器 Cookie，至少含 BDUSS、STOKEN）")
+    info["baidu_cookie_configured"] = bool(bd_cookie)
+
+    if bp and bd_cookie:
+        try:
+            bp.cookie = bd_cookie
+            u = bp.login()
+            add("百度登录态", True,
+                f"{u.get('name') or '（已登录）'} · uid {u.get('uid')} · {bp.quota()}")
+            info["baidu"] = {"uid": u.get("uid"), "name": u.get("name")}
+        except Exception as e:
+            add("百度登录态", False, f"Cookie 可能已过期：{str(e)[:150]}")
 
     try:
         r = ghsource.api_get("/rate_limit", args.token)
@@ -834,7 +811,7 @@ def cmd_doctor(args) -> int:
 def load_dotenv(path: Path | None = None) -> None:
     """把项目根目录 .env 注入环境变量（不覆盖已有值）。
 
-    Cookie、AList 密码这类东西只走环境，不进代码、不进日志。
+    Cookie 这类东西只走环境，不进代码、不进日志。
     """
     env = path or (Path(__file__).resolve().parent.parent / ".env")
     if not env.is_file():

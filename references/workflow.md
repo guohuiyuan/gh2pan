@@ -67,7 +67,7 @@ README 里的相对路径图片不会跟着下来（只归档 md 本体），正
 {remote_root}/{owner}/{repo}/{tag}/
 ```
 
-- `--remote-root` 默认 `/GitHub`
+- `--remote-root` 默认 `/b站分享`（两个网盘同名顶层目录，App 里一眼能找到）
 - tag 里的 `/`、`:`、空格等会替换成 `_`（如 `release/1.0` → `release_1_0`）
 - 每个目录额外上传两份 md，分工不同：
   - `README.md` —— 原仓库 README 原文（作者写的安装说明），`--no-readme` 可关
@@ -84,23 +84,31 @@ downloaded → uploaded
 ```
 
 - **下载**：本地文件存在且大小与远端一致 → 跳过；`.part` 残片用 HTTP Range 续传。
-- **上传**：先 `list` 远端目录，同名且字节数相同 → `skipped`；大小不同按 `--on-conflict` 处理。
-- **分享**：已有 `share` 记录时仍会重新创建一次（避免旧链接失效）；`--no-share` 可跳过。
+- **上传**：`state.json` 里记着「这个网盘传过」→ 直接跳过（`--force` 可强传）；否则先 `list` 远端目录，同名且字节数相同 → `skipped`；大小不同按 `--on-conflict` 处理。
+- **分享**：已有未过期的 `shares[pan]` 记录时复用；`--refresh-share` 强制新建，`--no-share` 跳过。
 
 任何阶段中断，直接重跑同一条命令即可，不会重复下载/上传。
 
 ## 分享参数
 
-`kuake share <path> <days> <passcode>`
+| 网盘 | 执行 | 链接形态 |
+|---|---|---|
+| 夸克 | `kuake share <path> <days> <passcode>` | `https://pan.quark.cn/s/xxx`（可无提取码） |
+| 百度 | `BaiduPCS-Go share set <path> --period <days> [-p 码] -f` | `https://pan.baidu.com/s/xxx?pwd=xxxx`（**必有码**） |
 
 | 参数 | 值 |
 |---|---|
 | `--days` | `0`=永久（默认），`1`/`7`/`30` |
-| `--passcode` | 加了就要提取码（服务端生成），结果里的 `passcode` 要一并告诉用户 |
+| `--passcode` | 加了就用我们生成的 4 位码；不加则由网盘自己生成（百度一定有） |
+
+结果里的 `passcode` 要一并告诉用户。
 
 分享的是**整个 tag 目录**，一个链接覆盖该版本全部文件。
 
 **分享复用**：目录型分享是「活」的——往目录里补文件，旧链接照样能看到新文件。所以重复 `push`/`run` 时默认复用 `state.json` 里未过期的旧链接，不新建，避免分享列表堆满重复链接。需要换一条新链接时加 `--refresh-share`。
+
+**多网盘各出各的**：`--pan quark --pan baidu` 时，上传和分享都是逐盘独立进行的；
+某一家失败不影响另一家，`shares` 里按网盘名分开记，报告里也分开列。
 
 ## 输出
 
@@ -113,8 +121,11 @@ downloaded → uploaded
     {
       "repo": {"full_name": "owner/repo", "url": "...", "license": "MIT"},
       "tag": "v1.1.9",
-      "remote_dir": "/GitHub/owner/repo/v1.1.9",
-      "share": {"share_url": "https://pan.quark.cn/s/xxx", "passcode": null},
+      "remote_dir": "/b站分享/owner/repo/v1.1.9",
+      "shares": {
+        "quark": {"share_url": "https://pan.quark.cn/s/xxx", "passcode": null},
+        "baidu": {"share_url": "https://pan.baidu.com/s/1yyy", "passcode": "7134"}
+      },
       "items": [{"name": "...", "size": 123, "status": "uploaded", "remote_path": "..."}],
       "stats": {"total": 6, "ok": 6, "failed": 0, "bytes": 70464307},
       "errors": []
@@ -123,7 +134,7 @@ downloaded → uploaded
 }
 ```
 
-退出码：`0` 全成功，`1` 致命错误（仓库不存在、Cookie 失效、找不到 kuake），`2` 部分条目失败。
+退出码：`0` 全成功，`1` 致命错误（仓库不存在、Cookie 失效、找不到 kuake / BaiduPCS-Go），`2` 部分条目失败。
 
 ## 体积控制建议
 

@@ -179,6 +179,10 @@ class Kuake:
             args += ["--max_upload_parallel", str(parallel)]
         return self._run(args, timeout=None)
 
+    def rename(self, remote_path: str, new_name: str) -> None:
+        """改文件名。new_name 只是文件名，不含目录。"""
+        self._run(["rename", remote_path, new_name], timeout=90)
+
     def share(self, remote_path: str, days: int = 0, passcode: bool = False) -> dict:
         """days: 0=永久 1/7/30。返回 {share_url, passcode, pwd_id, expires_at...}。"""
         d = self._run(["share", remote_path, str(days), "true" if passcode else "false"], timeout=120)

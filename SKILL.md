@@ -39,6 +39,9 @@ python <skill>/scripts/gh2quark.py plan <owner/repo> [--asset-glob "*windows*"]
 必须看两件事：**条目数**与**合计体积**。一个仓库几十个资产、合计上 GB 很常见（如 go-music-dl 单个 Release 有 49 个资产），
 先和用户确认要哪些平台，再用 `--asset-glob` / `--exclude-glob` / `--max-assets` 收窄。**不要默认全量拉。**
 
+> 没有 Release 的仓库会退化为源码 zip。这种包走 codeload 动态打包，**没有 Content-Length、也不支持 Range 断点续传**，
+> `plan` 里的体积是用 Git tree 统计出来的量级（略小于 zip 实际大小）。看到"1.5 GB"就别闷头下——先问用户。
+
 **2. 再 run，一次跑完**
 
 ```bash
@@ -88,6 +91,7 @@ python <skill>/scripts/gh2quark.py run <owner/repo> [参数]
 | `--days` / `--passcode` | 分享有效期（0=永久）/ 是否要提取码 |
 | `--max-file-mb N` | 单文件上限，超了跳过并记入失败项 |
 | `--on-conflict skip\|replace` | 远端同名文件：跳过，或旧文件改名 `.bak-时间戳`（默认） |
+| `--refresh-share` | 强制新建分享链接（默认复用未过期的旧链接） |
 | `--dry-run` / `--json` | 只看计划 / 机读输出 |
 
 ## 铁律

@@ -51,11 +51,26 @@ def find_binary(explicit: str | None = None) -> Path:
     )
 
 
+def _dotenv_cookie() -> str:
+    """从项目根目录 .env 读 KUAKE_COOKIE（不依赖 kuake 自身的 dotenv 实现）。"""
+    env_file = PROJECT_ROOT / ".env"
+    if not env_file.is_file():
+        return ""
+    for line in env_file.read_text(encoding="utf-8", errors="replace").splitlines():
+        s = line.strip()
+        if not s or s.startswith("#") or "=" not in s:
+            continue
+        k, v = s.split("=", 1)
+        if k.strip() == "KUAKE_COOKIE":
+            return v.strip().strip("'\"")
+    return ""
+
+
 class Kuake:
     def __init__(self, binary: str | None = None, cookie: str | None = None,
                  debug: bool = False):
         self.binary = find_binary(binary)
-        self.cookie = cookie or os.environ.get("KUAKE_COOKIE") or ""
+        self.cookie = cookie or os.environ.get("KUAKE_COOKIE") or _dotenv_cookie()
         self.debug = debug
 
     # ---------------- 底层 ----------------

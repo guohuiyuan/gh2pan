@@ -415,9 +415,8 @@ def discover(repo_spec: str, token: str | None = None, release: str = "latest",
             tag = _rel_summary(rel)["tag"] or "release"
             if include_source or not items:
                 items.append(source_item(meta, "tags/" + tag, f"源码归档（{tag}）"))
-            targets.append({"tag": tag, "release": _rel_summary(rel), "items": items, "links": []})
-        if not include_source:
-            pass
+            targets.append({"tag": tag, "release": _rel_summary(rel), "items": items,
+                            "links": [], "ref": tag})
     else:
         # 没有任何 Release：退化为归档默认分支源码
         br = meta["default_branch"]
@@ -427,6 +426,7 @@ def discover(repo_spec: str, token: str | None = None, release: str = "latest",
             "release": None,
             "items": [source_item(meta, "heads/" + br, f"源码归档（分支 {br}）")],
             "links": [],
+            "ref": br,
         })
 
     # README 外链：直链文件补进 items，其余只记录
@@ -460,12 +460,33 @@ def discover(repo_spec: str, token: str | None = None, release: str = "latest",
 
     for t in targets:
         _dedupe_names(t["items"])
+        # 源码 zip 没有 Content-Length，用树统计补一个量级，避免"以为是 15MB 其实是 1.5GB"
+        for it in t["items"]:
+            if it["kind"] == "source-archive" and not it.get("size") and t.get("ref"):
+                est = estimate_tree_size(meta["owner"], meta["name"], t["ref"], token)
+                if est:
+                    it["size"] = est
+                    it["note"] = f"{it.get('note') or ''}· 树统计".strip("· ")
 
     return {"repo": meta, "targets": targets, "warnings": warnings}
 
 
 def total_size(items: list[dict]) -> int:
     return sum(int(i.get("size") or 0) for i in items)
+
+
+def estimate_tree_size(owner: str, repo: str, ref: str, token: str | None = None) -> int | None:
+    """用 Git tree API 估算某个 ref 的文件总字节数。
+
+    源码 zip 走 codeload 动态打包，响应是 chunked、没有 Content-Length，
+    只能靠树统计给个量级——足够让人在下载前知道"这是 1.5 GB 还是 15 MB"。
+    """
+    data = api_get(f"/repos/{owner}/{repo}/git/trees/{urllib.parse.quote(ref)}",
+                   token, {"recursive": "1"})
+    if not data or "tree" not in data:
+        return None
+    total = sum(int(b.get("size") or 0) for b in data["tree"] if b.get("type") == "blob")
+    return total or None
 
 
 def head_size(url: str, token: str | None = None, timeout: int = 30) -> int | None:

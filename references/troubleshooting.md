@@ -46,13 +46,25 @@ export GITHUB_TOKEN=ghp_xxx      # 只读 public_repo 即可
 
 注意：**资产下载不占 API 配额**（走 objects.githubusercontent.com），只有元数据查询占。
 
-## 4. 下载很慢
+## 4. 下载很慢 / 下到一半断了
 
-GitHub 直连在国内经常只有 100 KB/s 级。本机实测：走代理 880 KB/s，直连 118 KB/s。
+**先分清是哪类资源**：
 
-- 让 `HTTP_PROXY` / `HTTPS_PROXY` 指向可用代理，再跑。
-- 中断了不要重来：`.part` 残片会 HTTP Range 续传。
-- 大仓库（源码 zip 上 GB）先 `plan` 看体积，必要时 `--max-file-mb` 设闸。
+| 资源 | 实际地址 | Range 续传 |
+|---|---|---|
+| Release 资产 | `objects.githubusercontent.com` | 支持，重试会从断点续 |
+| 源码归档 zip | `codeload.github.com`（动态打包） | **不支持**，实测带 `Range` 仍返回 `200` 全量，断了只能重下 |
+
+本机实测同一时刻：走沙箱代理 880 KB/s，Clash 7897 177 KB/s，直连 118 KB/s。但 `api.github.com` 反而直连更快（0.34 s vs 0.43 s）——**元数据直连、大文件走代理**是最优组合：
+
+```bash
+export NO_PROXY="127.0.0.1,localhost,api.github.com"
+```
+
+- 中断了不要重来：Release 资产的 `.part` 残片会 HTTP Range 续传。
+- 源码 zip 没有续传能力：**上 GB 的仓库别硬下**，先 `plan` 看体积，用 `--max-file-mb` 设闸，或者干脆只归档 Release。
+- **超大仓库的源码包会被源头限速**：实测 1.53 GB 的仓库（1784 个文件），codeload 空载也只有 **80 KB/s**——因为它在服务端边打包边流式输出，瓶颈不在本地带宽。这种仓库下完要几小时，建议改用 `--release tag:X` 归档具体版本，或只归档它真正的产物。
+- 代理抖动会以 `Tunnel connection failed: 502`、`Remote end closed connection`、`handshake operation timed out` 的形式出现，下载器会自动重试 3 次（2/4/8 s 退避），仍失败才记为失败项，重跑即续。
 
 ## 5. 目录已存在 / 同名冲突
 

@@ -53,7 +53,7 @@ python scripts/gh2quark.py status
 | 命令 | 作用 |
 |---|---|
 | `doctor` | 检查 Python / kuake / Cookie / GitHub API |
-| `plan <repo>` | 只发现并打印清单（含体积合计） |
+| `plan <repo>` | 只发现并打印清单（含体积合计；源码包体积由 Git tree 统计估算） |
 | `fetch <repo>` | 只下载到本地缓存 |
 | `push <repo>` | 只上传 + 分享（复用已下载文件） |
 | `run <repo>` | 全流程 |

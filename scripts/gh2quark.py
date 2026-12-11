@@ -186,6 +186,9 @@ def build_report(repo: dict, target: dict, rdir: str, state: dict,
 
 def report_markdown(rep: dict) -> str:
     s = rep["share"] or {}
+    exp = s.get("expires_at_formatted") or ("永久" if s else "—")
+    if exp.startswith("2100"):  # kuake 对永久分享返回 2100-01-01
+        exp = "永久"
     lines = [
         f"# {rep['repo']['full_name']} @ {rep['tag']} → 夸克网盘",
         "",
@@ -196,7 +199,7 @@ def report_markdown(rep: dict) -> str:
         f"| 网盘目录 | `{rep['remote_dir']}` |",
         f"| 分享链接 | {s.get('share_url') or '未创建'} |",
         f"| 提取码 | {s.get('passcode') or '无'} |",
-        f"| 有效期 | {s.get('expires_at_formatted') or ('永久' if s else '—')} |",
+        f"| 有效期 | {exp} |",
         f"| 文件 | {rep['stats']['ok']}/{rep['stats']['total']} 个 · {human(rep['stats']['bytes'])} |",
         f"| 生成时间 | {rep['generated_at']} |",
         "",
@@ -207,7 +210,8 @@ def report_markdown(rep: dict) -> str:
     ]
     for i, it in enumerate(rep["items"], 1):
         status = {"uploaded": "已上传", "skipped": "已存在（跳过）",
-                  "failed": "失败", "pending": "未处理"}.get(it["status"], it["status"])
+                  "too_big": "跳过（超限）", "failed": "失败",
+                  "pending": "未处理"}.get(it["status"], it["status"])
         lines.append(f"| {i} | {it['name']} | {human(it['size']) if it.get('size') else '未知'} | {status} |")
 
     if rep["links"]:
@@ -260,7 +264,7 @@ def process_target(args, repo: dict, target: dict, kk: Kuake | None,
                 rec["status"] = "downloaded"
                 continue
             if max_bytes and (it.get("size") or 0) > max_bytes:
-                rec["status"] = "skipped"
+                rec["status"] = "too_big"
                 rec["error"] = f"超过 --max-file-mb {max_file_mb}"
                 errors.append(f"{it['name']}：{rec['error']}")
                 continue
@@ -284,9 +288,10 @@ def process_target(args, repo: dict, target: dict, kk: Kuake | None,
 
     # ---- 上传 ----
     share = state.get("share")
+    uploaded_this_run = 0
     if do_upload and kk is not None:
         pending = [it for it in target["items"]
-                   if state["items"][it["id"]].get("status") in ("downloaded", "uploaded", "skipped")]
+                   if state["items"][it["id"]].get("status") != "too_big"]
         if pending:
             eprint(f"  准备网盘目录 {rdir}")
             try:
@@ -300,11 +305,32 @@ def process_target(args, repo: dict, target: dict, kk: Kuake | None,
                 rec = state["items"][it["id"]]
                 local = Path(rec["local"])
                 if not local.is_file():
-                    if rec.get("status") != "skipped":
+                    # push 时本地可能缺文件（上次下载失败/被清理）：按需补下载
+                    if rec.get("status") == "skipped":
+                        continue
+                    if not it.get("url"):
                         rec["status"] = "failed"
-                        rec["error"] = "本地文件缺失"
+                        rec["error"] = "本地文件缺失且无下载地址"
                         errors.append(f"{it['name']}：本地文件缺失")
-                    continue
+                        continue
+                    if max_bytes and (it.get("size") or 0) > max_bytes:
+                        rec["status"] = "too_big"
+                        rec["error"] = f"超过 --max-file-mb {max_file_mb}"
+                        errors.append(f"{it['name']}：{rec['error']}")
+                        continue
+                    eprint(f"  补下载 {it['name']}")
+                    try:
+                        if not it.get("size"):
+                            it["size"] = ghsource.head_size(it["url"], args.token)
+                            rec["size"] = it["size"]
+                        download(it["url"], local, expected_size=it.get("size"),
+                                 token=args.token, label=it["name"])
+                    except Exception as e:
+                        rec["status"] = "failed"
+                        rec["error"] = f"补下载失败：{e}"
+                        errors.append(f"{it['name']}：{e}")
+                        save_state(state_path, state)
+                        continue
 
                 size = local.stat().st_size
                 exist = remote.get(it["name"])
@@ -331,6 +357,7 @@ def process_target(args, repo: dict, target: dict, kk: Kuake | None,
                     rec["remote_path"] = f"{rdir}/{it['name']}"
                     rec.pop("error", None)
                     remote[it["name"]] = size
+                    uploaded_this_run += 1
                 except KuakeError as e:
                     rec["status"] = "failed"
                     rec["error"] = str(e)
@@ -349,12 +376,19 @@ def process_target(args, repo: dict, target: dict, kk: Kuake | None,
     if do_share and kk is not None:
         ok_cnt = sum(1 for it in target["items"]
                      if state["items"][it["id"]].get("status") in ("uploaded", "skipped"))
+        exp_ms = (share or {}).get("expires_at") or 0
+        still_valid = bool((share or {}).get("share_url")) and (
+            not exp_ms or exp_ms > time.time() * 1000)
         if ok_cnt == 0:
             errors.append("没有成功上传的文件，跳过分享")
+        elif still_valid and not getattr(args, "refresh_share", False):
+            # 分享指向的是目录，新增文件会自动可见；复用可避免把分享列表刷成重复链接
+            eprint(f"  复用已有分享 {share['share_url']}")
         else:
             eprint(f"  创建分享链接 {rdir}")
             try:
-                share = kk.share(rdir, days=getattr(args, "days", 0), passcode=getattr(args, "passcode", False))
+                share = kk.share(rdir, days=getattr(args, "days", 0),
+                                 passcode=getattr(args, "passcode", False))
                 state["share"] = share
             except KuakeError as e:
                 errors.append(f"创建分享失败：{e}")
@@ -423,6 +457,8 @@ def add_upload_args(p: argparse.ArgumentParser) -> None:
                    help="远端同名文件处理：replace（默认，旧文件改名 .bak）| skip")
     p.add_argument("--max-file-mb", type=int, default=0, help="单文件大小上限 MB（0=不限）")
     p.add_argument("--no-share", action="store_true", help="只上传，不创建分享链接")
+    p.add_argument("--refresh-share", action="store_true",
+                   help="强制重新创建分享链接（默认复用未过期的旧链接）")
 
 
 def cmd_doctor(args) -> int:

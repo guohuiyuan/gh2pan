@@ -1,33 +1,49 @@
 # gh2pan
 
-**把一个 GitHub 仓库的产物存进你的夸克网盘，并给出分享链接。**
+**把一个 GitHub 仓库的产物存进你的网盘，并给出网盘原生的分享链接。**
 
 给它一个仓库地址，它会：
 
-1. **发现**——优先取 Release 资产（可按平台/文件名过滤）；没有 Release 就归档默认分支源码 zip；README 里的直链文件也一并抓取。
-2. **下载**——断点续传、失败重试、按大小校验。
-3. **上传**——在网盘里按 `/GitHub/{owner}/{repo}/{tag}/` 建目录，逐个上传，同名同大小自动跳过。
-4. **分享**——对该目录创建分享链接（默认永久、无提取码），并把清单写成报告。
-
-上传与分享由 [kuake_cli](https://github.com/zhangjingwei/kuake_cli) 执行（Go 写的跨平台 CLI，Windows 原生可用）。本项目只做编排。
+1. **发现**——优先取 Release 资产（默认只留常见平台/架构）；没有 Release 就归档默认分支源码 zip；README 原文和里面的直链文件也一并抓取。
+2. **下载**——多连接分段 + 断点续传 + 失败重试，默认走 GitHub 加速通道。
+3. **上传**——经 [AList](https://github.com/AlistGo/alist) 转发到挂载的网盘，一个通道可同时挂夸克、百度等多个盘。
+4. **分享**——调用**网盘自己的**接口生成原生链接（`pan.quark.cn/s/xxx`），不是 AList 的 `/s/` 页。
 
 ```
-GitHub repo ──▶ 发现(Release/源码/直链) ──▶ 下载(续传) ──▶ 夸克网盘 /GitHub/owner/repo/tag
-                                                                    │
-                                                            分享链接 + report.md/json
+GitHub repo ──▶ 发现 ──▶ 下载(加速/分段) ──▶ AList ──▶ 夸克 / 百度 / …
+                                                          │
+                                                  各网盘原生分享链接 + report.md
 ```
+
+> 为什么不直接用 AList 的分享功能：AList 的 `shareURL()` 返回的是 `{你的AList地址}/s/{id}`，
+> 依赖你自己的机器一直在线。要能长期发给别人的 `pan.quark.cn` / `pan.baidu.com` 链接，
+> 必须走各家原生接口——所以本项目是「AList 管上传、各家管分享」。
 
 ## 安装
 
 ```bash
 git clone https://github.com/guohuiyuan/gh2pan.git
 cd gh2pan
-python scripts/install.py            # 下载当前平台的 kuake 到 ~/.gh2pan/bin
-cp .env.example .env                 # 填入 KUAKE_COOKIE（见 references/auth.md）
-python scripts/gh2pan.py doctor    # 自检
+python scripts/install.py            # 下载当前平台的 kuake（夸克分享用）
+cp .env.example .env                 # 填 KUAKE_COOKIE，以及 AList 账号（见 references/auth.md）
 ```
 
-要求：Python 3.8+，一个夸克网盘账号。`install.py --skill` 还会把 skill 复制进 `~/.workbuddy/skills/gh2pan`。
+**装 AList**（上传通道）：
+
+```bash
+cd tools
+# 从 https://github.com/AlistGo/alist/releases 下 alist-windows-amd64.zip 解压到这里
+./alist.exe admin set 你的密码
+./alist.exe server                   # 默认 http://127.0.0.1:5244
+```
+
+启动后在 AList 网页里「管理 → 存储 → 添加」把夸克/百度挂上去，挂载路径要和 `--alist-mount` 对上（默认 `/quark`）。
+
+```bash
+python scripts/gh2pan.py doctor      # 自检（含 AList 连通性）
+```
+
+要求：Python 3.8+，一个 AList 实例，至少一个网盘账号。`install.py --skill` 会把 skill 复制进 `~/.workbuddy/skills/gh2pan`。
 
 ## 快速开始
 
@@ -59,7 +75,7 @@ python scripts/gh2pan.py status
 | `run <repo>` | 全流程 |
 | `status` | 本地归档进度与分享链接 |
 
-常用参数：`--release latest\|all\|tag:X`、`--common`/`--all-assets`（常见产物，默认开）、`--no-readme`、`--asset-glob`、`--exclude-glob`、`--max-assets`、`--include-source`、`--max-links`、`--no-links`、`--link`、`--remote-root`、`--days`、`--passcode`、`--max-file-mb`、`--on-conflict skip\|replace`、`--dry-run`、`--json`。
+常用参数：`--backend alist\|kuake`（上传通道）、`--accelerator doget\|none`（下载加速）、`--alist-mount`、`--release latest\|all\|tag:X`、`--common`/`--all-assets`（常见产物，默认开）、`--no-readme`、`--asset-glob`、`--exclude-glob`、`--max-assets`、`--workers`、`--include-source`、`--max-links`、`--no-links`、`--link`、`--remote-root`、`--days`、`--passcode`、`--max-file-mb`、`--on-conflict skip\|replace`、`--dry-run`、`--json`。
 
 完整说明见 [references/workflow.md](references/workflow.md)。
 
